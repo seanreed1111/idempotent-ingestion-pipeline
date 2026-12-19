@@ -2,10 +2,10 @@
 
 A Protocol goes where there are at least two real implementations today, one of
 them a fast fake for tests. Every implementation of a Protocol passes the same
-shared contract test suite. Phase 7 adds SourceFetcher here.
+shared contract test suite.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Protocol
 
 from ingest.models import FilingMetadata, ParsedDoc
@@ -33,6 +33,12 @@ class BlobStore(Protocol):
 
 class BlobNotFoundError(KeyError):
     """No object is stored under the requested key."""
+
+
+class SourceFetcher(Protocol):
+    """Downloads a source URL as a stream of raw byte blocks."""
+
+    def stream(self, url: str) -> AsyncIterator[bytes]: ...
 
 
 class Parser(Protocol):
@@ -65,4 +71,8 @@ class Dispatcher(Protocol):
 
     async def defer(self, stage: str, sha256: str, generation_id: int) -> None:
         """Queue the stage. Queuing one that is already waiting is a no-op."""
+        ...
+
+    async def defer_fetch(self, url: str) -> None:
+        """Queue a download of one source URL. Also a no-op when already waiting."""
         ...

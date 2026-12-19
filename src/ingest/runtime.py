@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ingest.config import Settings, get_settings
 from ingest.embedders import HashEmbedder, build_embedder
+from ingest.fetchers import EdgarFetcher
 from ingest.metadata import RulesExtractor
 from ingest.pipeline import PipelineSpec
-from ingest.ports import BlobStore, Dispatcher, Embedder, MetadataExtractor
+from ingest.ports import BlobStore, Dispatcher, Embedder, MetadataExtractor, SourceFetcher
 
 
 @dataclass
@@ -23,9 +24,15 @@ class Runtime:
     dispatcher: Dispatcher
     metadata_extractor: MetadataExtractor = field(default_factory=RulesExtractor)
     embedder: Embedder = field(default_factory=HashEmbedder)
+    fetcher: SourceFetcher | None = None
     spec: PipelineSpec = field(init=False)
 
     def __post_init__(self) -> None:
+        if self.fetcher is None:
+            self.fetcher = EdgarFetcher(
+                user_agent=self.settings.sec_user_agent,
+                max_requests_per_second=self.settings.sec_max_requests_per_second,
+            )
         self.refresh_spec()
 
     def refresh_spec(self) -> None:

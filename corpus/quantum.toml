@@ -1,0 +1,121 @@
+# Quantum Corporation term loan filings on SEC EDGAR (CIK 709283).
+#
+# The agreement, its sixteen numbered amendments, the November 2023 waiver and the
+# April 2025 agency agreement, as EX-10 exhibits. Accession numbers and file names
+# come from the corpus table in the credit-agreement-rag v1 plan; each URL is
+# https://www.sec.gov/Archives/edgar/data/709283/<accession without dashes>/<file>.
+# The filings are fetched at run time and never committed (see README).
+
+[[filing]]
+id = "base"
+name = "Term Loan Credit and Security Agreement"
+date = 2021-08-05
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928321000041/a101quantum-termloancredit.htm"
+
+[[filing]]
+id = "a01"
+name = "First Amendment"
+date = 2021-09-30
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928321000071/quantum-8xkex102xfirstamen.htm"
+
+[[filing]]
+id = "a02"
+name = "Second Amendment"
+date = 2022-03-15
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312522077908/d361445dex102.htm"
+
+[[filing]]
+id = "a03"
+name = "Third Amendment (conformed redline)"
+date = 2022-04-25
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928322000007/quantum-ex102to8xkxthirdam.htm"
+
+[[filing]]
+id = "a04"
+name = "Fourth Amendment (conformed copy)"
+date = 2023-06-01
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928323000012/termloanfourthamendto.htm"
+
+[[filing]]
+id = "waiver"
+name = "Waiver"
+date = 2023-11-10
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312523276056/d81462dex101.htm"
+
+[[filing]]
+id = "a05"
+name = "Fifth Amendment and Waiver"
+date = 2024-02-14
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312524039984/d766314dex101.htm"
+
+[[filing]]
+id = "a06"
+name = "Sixth Amendment"
+date = 2024-03-22
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312524076507/d818125dex101.htm"
+
+[[filing]]
+id = "a07"
+name = "Seventh Amendment and Waiver"
+date = 2024-05-15
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928325000027/quantum-ex1052toform10xkte.htm"
+
+[[filing]]
+id = "a08"
+name = "Eighth Amendment and Waiver"
+date = 2024-05-24
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312524149195/d836470dex101.htm"
+
+[[filing]]
+id = "a09"
+name = "Ninth Amendment"
+date = 2024-07-11
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312524178588/d860699dex101.htm"
+
+[[filing]]
+id = "a10"
+name = "Tenth Amendment (conformed copy)"
+date = 2024-08-13
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312524200315/d838107dex101.htm"
+
+[[filing]]
+id = "a11"
+name = "Eleventh Amendment"
+date = 2024-10-28
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928325000003/quantum-ex101toform10xqq3f.htm"
+
+[[filing]]
+id = "a12"
+name = "Twelfth Amendment and Waiver"
+date = 2025-01-27
+url = "https://www.sec.gov/Archives/edgar/data/709283/000162828025002693/exhibit102-8xk.htm"
+
+[[filing]]
+id = "agency"
+name = "Agency Resignation, Appointment and Assumption Agreement"
+date = 2025-04-21
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928325000058/quantum-ex108to10xqaagency.htm"
+
+[[filing]]
+id = "a13"
+name = "Thirteenth Amendment"
+date = 2025-05-05
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928325000058/quantum-ex106to10xqathirte.htm"
+
+[[filing]]
+id = "a14"
+name = "Fourteenth Amendment"
+date = 2025-06-12
+url = "https://www.sec.gov/Archives/edgar/data/709283/000070928325000058/quantum-ex107to10xqafourte.htm"
+
+[[filing]]
+id = "a15"
+name = "Fifteenth Amendment (conformed redline)"
+date = 2025-09-23
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312525212374/d12850dex102.htm"
+
+[[filing]]
+id = "a16"
+name = "Sixteenth Amendment (conformed redline, Conversion Agreement, Warrant)"
+date = 2026-06-01
+url = "https://www.sec.gov/Archives/edgar/data/709283/000119312526252718/d35173dex102.htm"
