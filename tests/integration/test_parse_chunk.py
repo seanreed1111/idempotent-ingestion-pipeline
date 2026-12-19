@@ -30,7 +30,11 @@ async def test_parse_then_chunk(pipeline, amendment_15) -> None:
     sha = await pipeline.upload(amendment_15)
     await pipeline.run_until_idle()
 
-    assert await _stage_status(pipeline.rt.engine, sha) == {"parse": "done", "chunk": "done"}
+    assert await _stage_status(pipeline.rt.engine, sha) == {
+        "parse": "done",
+        "chunk": "done",
+        "metadata": "done",
+    }
     expected = chunk_document(HtmlParser().parse(amendment_15), CHUNK_PARAMS[1])
     ids = await _chunk_ids(pipeline.rt.engine, sha)
     assert len(ids) == len(expected) >= 10
