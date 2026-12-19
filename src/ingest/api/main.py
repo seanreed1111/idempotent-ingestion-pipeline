@@ -6,6 +6,7 @@ Tests build their own app with create_app(engine=..., blobs=...).
 
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Request, UploadFile
@@ -24,6 +25,7 @@ from ingest.documents import (
     record_arrival,
 )
 from ingest.hashing import BLOCK_SIZE, is_sha256_hex, sha256_stream
+from ingest.index import index_stats
 from ingest.logging import configure_logging, log
 from ingest.pipeline import PipelineSpec
 from ingest.ports import BlobStore, Dispatcher
@@ -117,6 +119,11 @@ def create_app(
             status_code=result.status_code,
             media_type="application/json",
         )
+
+    @app.get("/index/stats")
+    async def read_index_stats(request: Request) -> list[dict]:
+        """Live chunks per document, read in one statement (one consistent snapshot)."""
+        return [asdict(s) for s in await index_stats(request.app.state.engine)]
 
     @app.get("/dead")
     async def list_dead_stages(request: Request) -> list[dict]:

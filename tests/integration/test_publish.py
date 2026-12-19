@@ -78,3 +78,12 @@ async def test_older_generation_finishing_late_never_replaces_newer(pipeline, am
             )
         ).scalar_one()
     assert status == "superseded"
+
+
+async def test_index_stats_endpoint(pipeline, amendment_15) -> None:
+    sha = await pipeline.upload(amendment_15)
+    await pipeline.run_until_idle()
+    (row,) = (await pipeline.client.get("/index/stats")).json()
+    assert row["sha256"] == sha
+    assert row["live_chunks"] == len(await pipeline.live_rows(sha))
+    assert row["building_generations"] == 0

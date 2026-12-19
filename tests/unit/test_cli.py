@@ -14,8 +14,6 @@ def test_help_lists_every_subcommand(capsys: pytest.CaptureFixture[str]) -> None
         assert name in out
 
 
-def test_unbuilt_command_names_its_phase(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc:
-        main(["demo"])
-    assert exc.value.code == 2
-    assert "phase 9" in capsys.readouterr().err
+def test_replay_requires_a_known_stage() -> None:
+    with pytest.raises(ValueError, match=r"replay\.stage"):
+        main(["replay", "--sha", "0" * 64, "--stage", "nope"])
