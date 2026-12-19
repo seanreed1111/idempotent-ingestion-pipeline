@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 5: the whole path from upload to a searchable index, and a reconciler that repairs it on its own. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. Real embeddings, EDGAR fetching and the demo are still to come; the [build status](#build-status) table says what works today.
+> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 6: the whole path from upload to a searchable index, a reconciler that repairs it on its own, and opt-in real embeddings with Ollama. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. EDGAR fetching and the demo are still to come; the [build status](#build-status) table says what works today.
 
 ## Why this exists
 
@@ -25,19 +25,20 @@ What the repo uses today:
 | FastAPI + uvicorn | 0.168.3 + 0.58.0 | Async upload and status API |
 | SQLAlchemy + psycopg | 2.1.10 + 3.3.10 | Async database access with hand-written SQL, one Postgres driver |
 | Alembic | 1.20.1 | Schema migrations, run by a one-shot `migrate` container |
+| Ollama | `ollama/ollama:0.40.24` + `qwen3-embedding:0.6b` | Real 1024-dimension embeddings on CPU, no API keys; opt-in through `compose.ollama.yaml` |
 | aioboto3 | 15.5.0 | Async S3 client for SeaweedFS |
 | selectolax (lexbor) | 1.0.2 | Fast HTML-to-text for EDGAR `.htm` exhibits |
 | pypdf | 7.4.2 | PDF text with page numbers; pure Python, BSD-licensed |
 | Pydantic / pydantic-settings | 2.14.4 / 2.16.4 | Typed settings from `INGEST_*` environment variables, and the `ingest` CLI from the same models |
 | structlog | 26.1.0 | JSON logs in containers with the document hash attached |
-| httpx2 | 2.18.1 | Async HTTP client; drives the API in tests today, EDGAR and Ollama calls later |
+| httpx2 | 2.18.1 | Async HTTP client for Ollama calls (and EDGAR later); drives the API in tests |
 | pytest, Hypothesis, testcontainers | 9.2.0, 6.177.1, 4.15.0 | Unit, property and real-Postgres integration tests |
 | ruff + ty | 0.17.8 + 1.5.0 | Lint, format and type checks in one fast toolchain |
 | gitleaks | 8.30.1 | Blocks committed secrets in pre-commit and CI |
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): real embeddings with Ollama (opt-in; the default today is a fast, deterministic fake embedder), and fetching filings from SEC EDGAR.
+Planned for later phases (not in the code yet): fetching filings from SEC EDGAR.
 
 ## How it works
 
@@ -60,7 +61,7 @@ flowchart LR
 - **parse** re-hashes the stored bytes (a mismatch fails loudly), turns HTML or PDF into text blocks with sections and pages, and writes `parsed/<sha256>/<lineage>.json`.
 - **chunk** groups the blocks into chunks with ids derived from the document hash, the lineage and the chunk number, written with `ON CONFLICT DO UPDATE`, so a re-run rewrites the same rows.
 - **metadata** reads facts a search filter can trust from the EDGAR header and the title page with fixed rules: filing date, exhibit number, amendment number ("Amendment No. 15" or "Fifteenth Amendment"), agreement date, borrower and agent. A fact the rules can't find stays empty rather than guessed.
-- **embed** writes one vector per chunk into a staging table, `index_entries`, tagged with the generation. Nothing there is visible yet. A retry embeds only the chunks that have no entry, so a worker killed after batch 5 of 10 resumes at batch 6.
+- **embed** writes one vector per chunk into a staging table, `index_entries`, tagged with the generation. Nothing there is visible yet. A retry embeds only the chunks that have no entry, so a worker killed after batch 5 of 10 resumes at batch 6. By default vectors come from `HashEmbedder`, a deterministic fake that needs no model download, so the stack starts in seconds and CI stays fast. `compose.ollama.yaml` switches to real embeddings from `qwen3-embedding:0.6b` in Ollama. The model name is part of the lineage, so switching models re-indexes cleanly.
 - **publish** goes live in one transaction: lock the document, check that every earlier stage is done and that there is exactly one entry per chunk, then move the document's `active_generation_id` pointer and mark the old generation superseded. Any failed check rolls everything back.
 
 **All or nothing.** Search reads only the `live_index` view, which joins each document to the entries of its active generation. Going live is one `UPDATE` of one pointer, so a search statement sees either the previous complete version or the new complete one, never a mix. If any stage fails for good, the generation is marked `failed`, publish never runs and search keeps the previous version (or nothing, for a new document). An older generation that finishes late never replaces a newer live one.
@@ -94,7 +95,7 @@ The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/i
 | 3 | Rules-based metadata | Done |
 | 4 | Embed into staging, all-or-nothing publish, `live_index` | Done |
 | 5 | Reconciler, stalled jobs, dead letters, replay, version bumps | Done |
-| 6 | Real embeddings with Ollama (opt-in) | Planned |
+| 6 | Real embeddings with Ollama (opt-in) | Done |
 | 7 | Fetching filings from SEC EDGAR | Planned |
 | 8 | Ollama metadata extraction (optional) | Planned |
 | 9 | Kill-a-worker demo | Planned |
@@ -115,6 +116,14 @@ curl -F file=@tests/fixtures/edgar/amendment-15-sample.htm http://127.0.0.1:8000
 ```
 
 Both uploads return the same `sha256`; the first says `"is_new_document":true` and the second `false`. `GET /documents/<sha256>` lists every arrival, each stage's status and attempts, the generations and the live chunk count. `docker compose exec api ingest index stats` prints live chunks per document. Compose starts Postgres and SeaweedFS, waits for them to be healthy, runs the one-shot `migrate` and `blob-init` containers, and only then starts the API. Every port is bound to `127.0.0.1`. `docker compose watch` syncs edits under `src/` into the running containers.
+
+For real embeddings, add the Ollama file (the first start downloads the model, about 640 MB, into a volume):
+
+```bash
+docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait api worker
+```
+
+Put `COMPOSE_FILE=compose.yaml:compose.ollama.yaml` in `.env` to make that the default.
 
 On WSL, keep the clone in the Linux file system (for example `~/code/`), not under `/mnt/c`: file access is much faster and `compose watch` sees changes reliably.
 
@@ -145,6 +154,8 @@ The phase 4 done checks prove the all-or-nothing rule:
 - `tests/integration/test_reader_never_sees_half.py`: a reader polls `live_index` every 50 ms during a slowed-down re-index and only ever sees one complete generation. Its negative control moves the pointer before embedding, the way a naive pipeline would, and the same reader catches the half-built state, which proves the test can fail.
 
 The phase 5 done checks are `tests/integration/test_reconciler.py` (a deleted job is re-queued in one run; a stuck chain is repaired; bumping the chunk version re-runs chunk, metadata, embed and publish for every document but not parse; cleanup after the grace period; a failed generation is never re-created; replay after a fix) and `tests/e2e/test_kill_a_worker.py`, which SIGKILLs the exact worker container that is part-way through embedding a document and checks that search never sees half of it and that it goes live, complete and with no duplicate entries, with no manual step.
+
+Anything that depends on a model lives in a separate, non-blocking workflow (`.github/workflows/model-lane.yml`, nightly or by hand). It starts the stack with Ollama and checks that a document indexes with real vectors; a model problem shows up there and never fails a pull request.
 
 CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
 

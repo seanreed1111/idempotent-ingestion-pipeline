@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ingest.config import Settings, get_settings
-from ingest.embedders import HashEmbedder
+from ingest.embedders import HashEmbedder, build_embedder
 from ingest.metadata import RulesExtractor
 from ingest.pipeline import PipelineSpec
 from ingest.ports import BlobStore, Dispatcher, Embedder, MetadataExtractor
@@ -52,6 +52,7 @@ def get_runtime() -> Runtime:
             engine=create_engine(settings.database_url),
             blobs=build_blob_store(settings),
             dispatcher=ProcrastinateDispatcher(app),
+            embedder=build_embedder(settings),
         )
     return _runtime
 

@@ -1,0 +1,45 @@
+# The soft lane: anything that depends on a model. It can never fail a build:
+# a model that answers worse shows up here, not as a red pull request.
+name: model-lane
+
+on:
+  schedule:
+    - cron: "17 7 * * *" # nightly, 07:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: model-lane
+  cancel-in-progress: true
+
+jobs:
+  ollama:
+    name: Ollama embeddings (non-blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      INGEST_EMBEDDER_USES_OLLAMA: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - run: uv sync --locked
+      - run: cp .env.example .env
+      - run: >-
+          docker compose -f compose.yaml -f compose.ollama.yaml
+          up -d --build --wait --wait-timeout 1200 api worker
+      - run: uv run pytest -m e2e tests/e2e/test_ollama_embeddings.py
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose -f compose.yaml -f compose.ollama.yaml logs --no-color
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f compose.yaml -f compose.ollama.yaml down -v
