@@ -5,7 +5,7 @@ The connection string is read from settings when the pool opens, not at import,
 so importing this module needs no environment.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -24,7 +24,7 @@ app = App(connector=PsycopgConnector(pool_factory=_pool_factory), import_paths=[
 
 
 @contextmanager
-def app_bound_to(conninfo: str) -> Iterator[App]:
+def app_bound_to(conninfo: str) -> Generator[App]:
     """The app (same object, same tasks) pointed at another database for a while.
 
     Used by migrations and tests; open it with `async with app.open_async()` inside.
