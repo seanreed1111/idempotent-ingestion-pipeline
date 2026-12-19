@@ -75,6 +75,10 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      # A slow parse gives the kill-during-parse test time to kill the workers.
+      INGEST_ALLOWS_FAULT_INJECTION: "true"
+      INGEST_FAULT_PARSE_DELAY_MS: "8000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +89,7 @@ jobs:
           enable-cache: false
       - run: uv sync --locked
       - run: cp .env.example .env
-      - run: docker compose up -d --build --wait --wait-timeout 300 api
+      - run: docker compose up -d --build --wait --wait-timeout 300 api worker
       - run: uv run pytest -m e2e
       - name: Compose logs on failure
         if: failure()

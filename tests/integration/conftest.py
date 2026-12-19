@@ -16,7 +16,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from ingest.db import create_engine, migrate
+from ingest.blobstores import MemoryBlobStore
+from ingest.config import Settings
+from ingest.db import conninfo_from_url, create_engine, migrate
+from ingest.dispatchers import ProcrastinateDispatcher
+from ingest.runtime import Runtime, set_runtime
 
 POSTGRES_IMAGE = "pgvector/pgvector:1.0.0-pg18-trixie"
 
@@ -84,3 +88,49 @@ async def _empty_tables(engine: AsyncEngine) -> None:
         if tables:
             joined = ", ".join(f'"{t}"' for t in tables)
             await conn.execute(text(f"TRUNCATE {joined} RESTART IDENTITY CASCADE"))
+
+
+class Pipeline:
+    """The real job queue and stages on the test database, driven step by step.
+
+    upload() goes through the API in-process; run_until_idle() runs a worker
+    until no job is waiting, so every stage that was queued has finished.
+    """
+
+    def __init__(self, rt: Runtime, queue_app, client) -> None:
+        self.rt = rt
+        self.app = queue_app
+        self.client = client
+
+    async def upload(self, data: bytes, filename: str = "quantum-amendment-15.htm") -> str:
+        r = await self.client.post("/documents", files={"file": (filename, data)})
+        assert r.status_code in (200, 201), r.text
+        return r.json()["sha256"]
+
+    async def run_until_idle(self) -> None:
+        await self.app.run_worker_async(
+            wait=False, install_signal_handlers=False, listen_notify=False, concurrency=1
+        )
+
+
+@pytest.fixture
+async def pipeline(engine: AsyncEngine, database_url: str) -> AsyncIterator[Pipeline]:
+    import httpx2
+
+    from ingest.api.main import create_app
+    from ingest.queue import app_bound_to
+
+    with app_bound_to(conninfo_from_url(database_url)) as queue_app:
+        async with queue_app.open_async():
+            rt = Runtime(
+                settings=Settings(database_url=database_url),
+                engine=engine,
+                blobs=MemoryBlobStore(),
+                dispatcher=ProcrastinateDispatcher(queue_app),
+            )
+            set_runtime(rt)
+            api = create_app(engine=engine, blobs=rt.blobs, dispatcher=rt.dispatcher, spec=rt.spec)
+            transport = httpx2.ASGITransport(app=api)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+                yield Pipeline(rt, queue_app, client)
+            set_runtime(None)

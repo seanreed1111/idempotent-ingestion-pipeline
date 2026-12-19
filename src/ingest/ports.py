@@ -2,11 +2,13 @@
 
 A Protocol goes where there are at least two real implementations today, one of
 them a fast fake for tests. Every implementation of a Protocol passes the same
-shared contract test suite. Later phases add SourceFetcher, Parser,
-MetadataExtractor, Embedder and Dispatcher here.
+shared contract test suite. Later phases add SourceFetcher, MetadataExtractor
+and Embedder here.
 """
 
 from typing import Protocol
+
+from ingest.models import ParsedDoc
 
 
 class BlobStore(Protocol):
@@ -31,3 +33,19 @@ class BlobStore(Protocol):
 
 class BlobNotFoundError(KeyError):
     """No object is stored under the requested key."""
+
+
+class Parser(Protocol):
+    """Raw bytes to a ParsedDoc. Pure and sync; stages call it via asyncio.to_thread."""
+
+    media_types: frozenset[str]
+
+    def parse(self, data: bytes) -> ParsedDoc: ...
+
+
+class Dispatcher(Protocol):
+    """Queues the next stage of one document's generation."""
+
+    async def defer(self, stage: str, sha256: str, generation_id: int) -> None:
+        """Queue the stage. Queuing one that is already waiting is a no-op."""
+        ...

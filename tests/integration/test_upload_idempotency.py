@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ingest.api.main import create_app
 from ingest.blobstores import MemoryBlobStore
+from ingest.dispatchers import InlineDispatcher
 from ingest.hashing import sha256_bytes
 
 pytestmark = pytest.mark.integration
@@ -20,8 +21,13 @@ def blobs() -> MemoryBlobStore:
 
 
 @pytest.fixture
-async def client(engine: AsyncEngine, blobs: MemoryBlobStore):
-    app = create_app(engine=engine, blobs=blobs)
+def dispatcher() -> InlineDispatcher:
+    return InlineDispatcher()
+
+
+@pytest.fixture
+async def client(engine: AsyncEngine, blobs: MemoryBlobStore, dispatcher: InlineDispatcher):
+    app = create_app(engine=engine, blobs=blobs, dispatcher=dispatcher)
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
@@ -74,7 +80,15 @@ async def test_reused_key_with_other_bytes_is_409(client, amendment_15) -> None:
     assert clash.status_code == 409
 
 
-async def test_concurrent_uploads_of_one_file(client, engine, amendment_15) -> None:
+async def test_new_document_queues_parse_once(client, engine, dispatcher, amendment_15) -> None:
+    await client.post("/documents", files={"file": ("a.htm", amendment_15)})
+    await client.post("/documents", files={"file": ("b.htm", amendment_15)})
+    assert [d.stage for d in dispatcher.history] == ["parse"]
+    assert await _count(engine, "generations") == 1
+    assert await _count(engine, "stage_runs") == 1  # the pending parse row (the outbox)
+
+
+async def test_concurrent_uploads_of_one_file(client, engine, dispatcher, amendment_15) -> None:
     responses = await asyncio.gather(
         *(
             client.post("/documents", files={"file": (f"copy-{i}.htm", amendment_15)})
@@ -85,6 +99,7 @@ async def test_concurrent_uploads_of_one_file(client, engine, amendment_15) -> N
     assert sum(r.json()["is_new_document"] for r in responses) == 1
     assert await _count(engine, "documents") == 1
     assert await _count(engine, "arrivals") == 20
+    assert [d.stage for d in dispatcher.history] == ["parse"]  # one parse job, not twenty
 
 
 async def test_pdf_is_sniffed_from_bytes(client) -> None:

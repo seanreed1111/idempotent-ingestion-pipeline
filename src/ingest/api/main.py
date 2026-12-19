@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from ingest.blobstores import build_blob_store
 from ingest.config import get_settings
 from ingest.db import create_engine
+from ingest.dispatchers import ProcrastinateDispatcher
 from ingest.documents import (
     IdempotencyKeyConflictError,
     canonical_json,
@@ -24,31 +25,45 @@ from ingest.documents import (
 )
 from ingest.hashing import BLOCK_SIZE, is_sha256_hex, sha256_stream
 from ingest.logging import configure_logging, log
-from ingest.ports import BlobStore
+from ingest.pipeline import PipelineSpec
+from ingest.ports import BlobStore, Dispatcher
+from ingest.queue import app as queue_app
 
 
-def create_app(*, engine: AsyncEngine | None = None, blobs: BlobStore | None = None) -> FastAPI:
-    """Build the app. Tests pass engine and blobs; in Compose both come from settings."""
+def create_app(
+    *,
+    engine: AsyncEngine | None = None,
+    blobs: BlobStore | None = None,
+    dispatcher: Dispatcher | None = None,
+    spec: PipelineSpec | None = None,
+) -> FastAPI:
+    """Build the app. Tests inject everything; in Compose it all comes from settings."""
+    injected = engine is not None and blobs is not None and dispatcher is not None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        owns_engine = engine is None
-        if engine is None or blobs is None:
-            settings = get_settings()
-            configure_logging(uses_json=settings.log_uses_json)
-            app.state.engine = engine or create_engine(settings.database_url)
-            app.state.blobs = blobs or build_blob_store(settings)
-        try:
+        if injected:
             yield
+            return
+        settings = get_settings()
+        configure_logging(uses_json=settings.log_uses_json)
+        app.state.engine = create_engine(settings.database_url)
+        app.state.blobs = build_blob_store(settings)
+        app.state.spec = PipelineSpec.from_settings(settings)
+        app.state.dispatcher = ProcrastinateDispatcher(queue_app)
+        try:
+            async with queue_app.open_async():
+                yield
         finally:
-            if owns_engine:
-                await app.state.engine.dispose()
+            await app.state.engine.dispose()
 
     app = FastAPI(title="idempotent-ingestion-pipeline", lifespan=lifespan)
-    if engine is not None and blobs is not None:
-        # Injected dependencies are ready before any lifespan runs (ASGI test transports).
+    if injected:
+        # Ready before any lifespan runs (ASGI test transports don't run it).
         app.state.engine = engine
         app.state.blobs = blobs
+        app.state.dispatcher = dispatcher
+        app.state.spec = spec or PipelineSpec()
 
     @app.get("/healthz")
     async def healthz(request: Request) -> dict[str, str]:
@@ -82,6 +97,8 @@ def create_app(*, engine: AsyncEngine | None = None, blobs: BlobStore | None = N
                 source="upload",
                 filename=file.filename,
                 idempotency_key=idempotency_key,
+                spec=request.app.state.spec,
+                dispatcher=request.app.state.dispatcher,
             )
         except IdempotencyKeyConflictError:
             raise HTTPException(
