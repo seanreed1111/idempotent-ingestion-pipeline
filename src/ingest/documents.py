@@ -237,6 +237,12 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
                 {"sha256": sha256},
             )
         ).all()
+        live_chunks = (
+            await conn.execute(
+                text("SELECT count(*) FROM live_index WHERE sha256 = :sha256"),
+                {"sha256": sha256},
+            )
+        ).scalar_one()
         chunk_counts = (
             await conn.execute(
                 text(
@@ -267,6 +273,7 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
         "media_type": doc.media_type,
         "first_seen_at": doc.first_seen_at.isoformat(),
         "active_generation_id": doc.active_generation_id,
+        "live_chunks": live_chunks,
         "arrivals": [
             {
                 "id": a.id,

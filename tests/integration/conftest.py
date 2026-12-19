@@ -112,6 +112,82 @@ class Pipeline:
             wait=False, install_signal_handlers=False, listen_notify=False, concurrency=1
         )
 
+    # --- changing what "today's lineage" is, as a deploy would --------------------
+
+    def bump_stage_version(self, stage: str, version: int = 2) -> None:
+        overrides = {**self.rt.settings.stage_version_overrides, stage: version}
+        self.update_settings(stage_version_overrides=overrides)
+
+    def update_settings(self, **changes: object) -> None:
+        self.rt.settings = self.rt.settings.model_copy(update=changes)
+        self.rt.refresh_spec()
+
+    def use_embedder(self, embedder) -> None:
+        self.rt.embedder = embedder
+        self.rt.refresh_spec()
+
+    async def ensure_generation(self, sha: str) -> int:
+        """Reconciler step 1 for one document: today's generation and its first stage."""
+        from ingest.generations import ensure_generation
+
+        async with self.rt.engine.begin() as conn:
+            deferral = await ensure_generation(conn, sha, self.rt.spec)
+        assert deferral is not None
+        await self.rt.dispatcher.defer(deferral.stage, deferral.sha256, deferral.generation_id)
+        return deferral.generation_id
+
+    # --- reading what happened -----------------------------------------------------
+
+    async def live_rows(self, sha: str) -> dict[str, str]:
+        """What search sees for one document: chunk id -> hash of its embedding."""
+        async with self.rt.engine.connect() as conn:
+            rows = await conn.execute(
+                text(
+                    "SELECT chunk_id, md5(embedding::text) AS h FROM live_index WHERE sha256 = :s"
+                ),
+                {"s": sha},
+            )
+            return {r.chunk_id: r.h for r in rows}
+
+    async def latest_generation(self, sha: str):
+        async with self.rt.engine.connect() as conn:
+            return (
+                await conn.execute(
+                    text(
+                        "SELECT id, status, expected_chunks FROM generations "
+                        "WHERE sha256 = :s ORDER BY id DESC LIMIT 1"
+                    ),
+                    {"s": sha},
+                )
+            ).one()
+
+    async def stage_row(self, sha: str, stage: str):
+        """The stage_runs row for today's lineage of that stage, or None."""
+        async with self.rt.engine.connect() as conn:
+            return (
+                await conn.execute(
+                    text(
+                        "SELECT status, attempts, last_error FROM stage_runs "
+                        "WHERE sha256 = :s AND stage = :st AND lineage = :l"
+                    ),
+                    {"s": sha, "st": stage, "l": self.rt.spec.lineage(stage)},
+                )
+            ).one_or_none()
+
+    async def entry_count(self, generation_id: int) -> tuple[int, int]:
+        """(rows, distinct chunks) in index_entries for one generation."""
+        async with self.rt.engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT count(*) AS n, count(DISTINCT chunk_id) AS d FROM index_entries "
+                        "WHERE generation_id = :g"
+                    ),
+                    {"g": generation_id},
+                )
+            ).one()
+            return row.n, row.d
+
 
 @pytest.fixture
 async def pipeline(engine: AsyncEngine, database_url: str) -> AsyncIterator[Pipeline]:

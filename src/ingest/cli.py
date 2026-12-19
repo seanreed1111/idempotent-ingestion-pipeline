@@ -74,8 +74,15 @@ class Blobs(BaseModel):
 class IndexStats(BaseModel):
     """Print the live chunk count for every document."""
 
-    def cli_cmd(self) -> None:
-        _not_built_yet("index stats", 4)
+    async def cli_cmd(self) -> None:
+        from ingest.db import create_engine
+        from ingest.index import format_stats, index_stats
+
+        engine = create_engine(_settings().database_url)
+        try:
+            print(format_stats(await index_stats(engine)))
+        finally:
+            await engine.dispose()
 
 
 class Index(BaseModel):
