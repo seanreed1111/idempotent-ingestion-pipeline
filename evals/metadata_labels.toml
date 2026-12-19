@@ -1,0 +1,13 @@
+# Hand-labelled answers for the metadata evals. The fixtures are synthetic samples
+# written for this repo (tests/fixtures/edgar/), not SEC filings.
+[[case]]
+file = "amendment-15-sample.htm"
+borrower = "QUANTUM CORPORATION"
+agent = "NORTHWIND CAPITAL AGENCY LLC"
+facility_size_usd = 100000000
+
+[[case]]
+file = "amendment-16-sample.htm"
+borrower = "QUANTUM CORPORATION"
+agent = "NORTHWIND CAPITAL AGENCY LLC"
+facility_size_usd = 100000000

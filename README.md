@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status:** the pipeline, its crash tests and the demo are built (phases 0 to 7 and 9 of the build plan). The optional model-based metadata extractor (phase 8) is still planned; the [build status](#build-status) table has the details.
+> **Status:** phases 0 to 9 of the build plan are built and tested: the pipeline, its crash tests, the demo and the optional model-based metadata step. The optional Temporal phase is not built. The [build status](#build-status) table has the details.
 
 ## Why this exists
 
@@ -35,13 +35,14 @@ What the repo uses today:
 | structlog | 26.1.0 | JSON logs in containers with the document hash attached |
 | httpx2 | 2.18.1 | Async HTTP client for EDGAR and Ollama calls; drives the API in tests |
 | tenacity | 9.2.1 | Backoff on EDGAR's HTTP 429 and 5xx answers only |
+| pydantic-evals | 2.82.0 | Scores the optional metadata model against hand-labelled files (dev only, never gates CI) |
 | pytest, Hypothesis, testcontainers | 9.2.0, 6.177.1, 4.15.0 | Unit, property and real-Postgres integration tests |
 | ruff + ty | 0.17.8 + 1.5.0 | Lint, format and type checks in one fast toolchain |
 | gitleaks | 8.30.1 | Blocks committed secrets in pre-commit and CI |
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Not in the code yet: optional model-based metadata (phase 8).
+Not in the code: the optional Temporal phase (phase 10).
 
 ## How it works
 
@@ -65,7 +66,7 @@ flowchart LR
 
 - **parse** re-hashes the stored bytes (a mismatch fails loudly), turns HTML or PDF into text blocks with sections and pages, and writes `parsed/<sha256>/<lineage>.json`.
 - **chunk** groups the blocks into chunks with ids derived from the document hash, the lineage and the chunk number, written with `ON CONFLICT DO UPDATE`, so a re-run rewrites the same rows.
-- **metadata** reads facts a search filter can trust from the EDGAR header and the title page with fixed rules: filing date, exhibit number, amendment number ("Amendment No. 15" or "Fifteenth Amendment"), agreement date, borrower and agent. A fact the rules can't find stays empty rather than guessed.
+- **metadata** reads facts a search filter can trust from the EDGAR header and the title page with fixed rules: filing date, exhibit number, amendment number ("Amendment No. 15" or "Fifteenth Amendment"), agreement date, borrower and agent. A fact the rules can't find stays empty rather than guessed. An optional model step (`compose.ollama-metadata.yaml`, off by default) asks `qwen3.5:4b` in Ollama for the same facts plus the facility size, with a JSON schema and temperature 0. The rules run first and always win; the model only fills what they left empty, and its name joins the metadata lineage, so turning it on re-runs metadata, embed and publish once while parse and chunk are reused.
 - **embed** writes one vector per chunk into a staging table, `index_entries`, tagged with the generation. Nothing there is visible yet. A retry embeds only the chunks that have no entry, so a worker killed after batch 5 of 10 resumes at batch 6. By default vectors come from `HashEmbedder`, a deterministic fake that needs no model download, so the stack starts in seconds and CI stays fast. `compose.ollama.yaml` switches to real embeddings from `qwen3-embedding:0.6b` in Ollama. The model name is part of the lineage, so switching models re-indexes cleanly.
 - **publish** goes live in one transaction: lock the document, check that every earlier stage is done and that there is exactly one entry per chunk, then move the document's `active_generation_id` pointer and mark the old generation superseded. Any failed check rolls everything back.
 
@@ -113,7 +114,8 @@ The demo starts the stack, loads the documents and waits until they are live. It
 | 5 | Reconciler, stalled jobs, dead letters, replay, version bumps | Done |
 | 6 | Real embeddings with Ollama (opt-in) | Done |
 | 7 | Fetching filings from SEC EDGAR, offline inbox loading | Done |
-| 8 | Ollama metadata extraction (optional, non-blocking) | Planned |
+| 8 | Ollama metadata extraction (optional, non-blocking) | Done |
+| 10 | Temporal orchestration (optional stretch) | Not built |
 | 9 | Kill-a-worker demo, architecture doc, this README | Done |
 
 The `ingest` CLI: `db migrate`, `blobs init`, `index stats`, `corpus load`, `inbox load`, `replay` and `demo`.
@@ -180,7 +182,7 @@ The phase 5 done checks are `tests/integration/test_reconciler.py` (a deleted jo
 
 The phase 7 done check is `tests/integration/test_corpus_load.py`: with a fixture fetcher, loading a manifest twice fetches each file once and creates no duplicate documents; a file uploaded by hand and the same file fetched later are one document; and a missing User-Agent fails the fetch without useless retries until the setting is fixed and the load is run again. `tests/unit/test_edgar_fetcher.py` covers the User-Agent, the backoff and the rate limit against a mock server; CI never calls sec.gov.
 
-Anything that depends on a model lives in a separate, non-blocking workflow (`.github/workflows/model-lane.yml`, nightly or by hand). It starts the stack with Ollama and checks that a document indexes with real vectors; a model problem shows up there and never fails a pull request.
+Anything that depends on a model lives in a separate, non-blocking workflow (`.github/workflows/model-lane.yml`, nightly or by hand). It starts the stack with Ollama and checks that a document indexes with real vectors, and it scores the metadata model with `evals/metadata_eval.py` (pydantic-evals) against the hand-labelled answers in `evals/metadata_labels.toml`. A model problem shows up there and never fails a pull request. The phase 8 checks that do gate CI need no model: `tests/unit/test_ollama_metadata.py` (schema-bound answers, rules always win, the lineage change) and the last test in `tests/integration/test_metadata_stage.py` (turning the model on re-runs from metadata and reuses parse).
 
 CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
 
@@ -193,6 +195,8 @@ All settings are `INGEST_*` environment variables read by one Pydantic settings 
 | `INGEST_DATABASE_URL` | required | `postgresql+psycopg://...` (set in `.env`) |
 | `INGEST_BLOB_STORE_USES_S3` | `false` | true: SeaweedFS over S3 (Compose sets true); false: a local folder |
 | `INGEST_EMBEDDER_USES_OLLAMA` | `false` | true: real embeddings from Ollama (`compose.ollama.yaml` sets it) |
+| `INGEST_METADATA_USES_OLLAMA` | `false` | true: the model fills metadata the rules can't read (`compose.ollama-metadata.yaml` sets it) |
+| `INGEST_METADATA_MODEL` | `qwen3.5:4b` | the Ollama model for that step |
 | `INGEST_SEC_USER_AGENT` | unset | your project name and contact address; required to fetch from EDGAR |
 | `INGEST_SEC_MAX_REQUESTS_PER_SECOND` | `8` | EDGAR request cap (SEC allows 10) |
 | `INGEST_STAGE_VERSION_OVERRIDES` | `{}` | raise stage versions without a code change, e.g. `{"chunk": 2}` |

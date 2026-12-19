@@ -74,6 +74,12 @@ class Settings(StageRetrySettings):
     embed_model: str = "qwen3-embedding:0.6b"
     """The Ollama embedding model; part of the embed lineage when Ollama is on."""
 
+    metadata_uses_ollama: bool = False
+    """true: after the rules, ask a local model for borrower, agent and facility size."""
+
+    metadata_model: str = "qwen3.5:4b"
+    """The Ollama model for metadata extraction; part of the metadata lineage when on."""
+
     embed_dimensions: int = Field(default=1024, gt=0)
     """Vector length; checked on every batch (the index column is vector(1024))."""
 

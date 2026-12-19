@@ -27,14 +27,23 @@ def stage_versions(overrides: dict[str, int]) -> dict[str, int]:
     return STAGE_VERSIONS | overrides
 
 
-def lineage_upto(stage: str, versions: dict[str, int], embed_model: str) -> str:
+def lineage_upto(
+    stage: str, versions: dict[str, int], embed_model: str, metadata_extractor: str = "rules"
+) -> str:
     parts = []
     for s in STAGES[: STAGES.index(stage) + 1]:
         part = f"{s}:{versions[s]}"
         if s == "embed":
             part += f"@{embed_model}"  # a new model is a new lineage
+        if s == "metadata" and metadata_extractor != "rules":
+            part += f"@{metadata_extractor}"  # so is switching the metadata model on
         parts.append(part)
     return ">".join(parts)
+
+
+def metadata_extractor_for(settings: Settings) -> str:
+    """The metadata extractor name that goes into the metadata lineage."""
+    return f"rules+ollama:{settings.metadata_model}" if settings.metadata_uses_ollama else "rules"
 
 
 def embed_model_for(settings: Settings) -> str:
@@ -53,14 +62,24 @@ class PipelineSpec:
 
     versions: dict[str, int] = field(default_factory=lambda: dict(STAGE_VERSIONS))
     embed_model: str = HASH_EMBED_MODEL
+    metadata_extractor: str = "rules"
 
     @classmethod
-    def from_settings(cls, settings: Settings, *, embed_model: str | None = None) -> PipelineSpec:
-        versions = stage_versions(settings.stage_version_overrides)
-        return cls(versions=versions, embed_model=embed_model or embed_model_for(settings))
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        embed_model: str | None = None,
+        metadata_extractor: str | None = None,
+    ) -> PipelineSpec:
+        return cls(
+            versions=stage_versions(settings.stage_version_overrides),
+            embed_model=embed_model or embed_model_for(settings),
+            metadata_extractor=metadata_extractor or metadata_extractor_for(settings),
+        )
 
     def lineage(self, stage: str) -> str:
-        return lineage_upto(stage, self.versions, self.embed_model)
+        return lineage_upto(stage, self.versions, self.embed_model, self.metadata_extractor)
 
     def generation_lineage(self) -> str:
         """The lineage a complete index generation is built with. It stops at embed:
