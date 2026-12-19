@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "ingest",
+      "credentials": [
+        { "accessKey": "ingest-dev", "secretKey": "dev-secret-FAKEFAKEFAKE" }
+      ],
+      "actions": ["Admin", "Read", "List", "Write"]
+    }
+  ]
+}

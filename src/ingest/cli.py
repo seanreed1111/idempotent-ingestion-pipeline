@@ -11,6 +11,15 @@ from typing import NoReturn
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, CliApp, CliSubCommand, SettingsConfigDict
 
+from ingest.config import Settings, get_settings
+from ingest.logging import configure_logging
+
+
+def _settings() -> Settings:
+    settings = get_settings()
+    configure_logging(uses_json=settings.log_uses_json)
+    return settings
+
 
 def _not_built_yet(command: str, phase: int) -> NoReturn:
     print(f"`ingest {command}` is not built yet; it arrives in phase {phase}.", file=sys.stderr)
@@ -18,10 +27,14 @@ def _not_built_yet(command: str, phase: int) -> NoReturn:
 
 
 class DbMigrate(BaseModel):
-    """Create the job queue schema if it is missing, then apply database migrations."""
+    """Apply every database migration (alembic upgrade head). Safe to repeat."""
 
-    def cli_cmd(self) -> None:
-        _not_built_yet("db migrate", 1)
+    async def cli_cmd(self) -> None:
+        from ingest.db import migrate
+
+        settings = _settings()
+        await migrate(settings.database_url)
+        print("database migrated")
 
 
 class Db(BaseModel):
@@ -34,10 +47,19 @@ class Db(BaseModel):
 
 
 class BlobsInit(BaseModel):
-    """Create the raw-file bucket if it is missing."""
+    """Create the raw-file bucket (or local folder) if it is missing. Safe to repeat."""
 
-    def cli_cmd(self) -> None:
-        _not_built_yet("blobs init", 1)
+    async def cli_cmd(self) -> None:
+        from ingest.blobstores import S3BlobStore, build_blob_store
+
+        settings = _settings()
+        store = build_blob_store(settings)
+        if isinstance(store, S3BlobStore):
+            created = await store.ensure_bucket()
+            print(f"bucket {store.bucket!r} {'created' if created else 'already exists'}")
+        else:
+            settings.blob_dir.mkdir(parents=True, exist_ok=True)
+            print(f"local blob folder ready at {settings.blob_dir}")
 
 
 class Blobs(BaseModel):

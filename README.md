@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phase 0: the project skeleton, document hashing and the CI gate. The [build status](#build-status) table says what works today and what is still coming.
+> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 and 1: an upload API that hashes each file and stores it exactly once, running in Docker Compose. Processing, search and the crash demo are still to come; the [build status](#build-status) table says what works today.
 
 ## Why this exists
 
@@ -18,33 +18,48 @@ What the repo uses today:
 | --- | --- | --- |
 | Python | 3.15.3 | Current release; the whole pipeline is async Python |
 | uv | 0.14.0 | One fast tool for Python, dependencies and the lock file |
+| Docker Compose | v2 or newer | The whole stack starts with one command, on a laptop or in CI |
+| Postgres + pgvector | `pgvector/pgvector:1.0.0-pg18-trixie` | Documents, arrivals and (later) the job queue and vector index in one database |
+| SeaweedFS | 4.58 | Free, S3-compatible storage for raw files in one container (MinIO stopped publishing free images) |
+| FastAPI + uvicorn | 0.168.3 + 0.58.0 | Async upload and status API |
+| SQLAlchemy + psycopg | 2.1.10 + 3.3.10 | Async database access with hand-written SQL, one Postgres driver |
+| Alembic | 1.20.1 | Schema migrations, run by a one-shot `migrate` container |
+| aioboto3 | 15.5.0 | Async S3 client for SeaweedFS |
 | Pydantic / pydantic-settings | 2.14.4 / 2.16.4 | Typed settings from `INGEST_*` environment variables, and the `ingest` CLI from the same models |
-| pytest + Hypothesis | 9.2.0 + 6.177.1 | Tests, including property tests that chunk ids are stable and never collide |
+| structlog | 26.1.0 | JSON logs in containers with the document hash attached |
+| httpx2 | 2.18.1 | Async HTTP client; drives the API in tests today, EDGAR and Ollama calls later |
+| pytest, Hypothesis, testcontainers | 9.2.0, 6.177.1, 4.15.0 | Unit, property and real-Postgres integration tests |
 | ruff + ty | 0.17.8 + 1.5.0 | Lint, format and type checks in one fast toolchain |
 | gitleaks | 8.30.1 | Blocks committed secrets in pre-commit and CI |
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): Postgres 18 with pgvector, the procrastinate job queue, async FastAPI, SeaweedFS for raw files, and Ollama for local embeddings.
+Planned for later phases (not in the code yet): the procrastinate job queue, parsing with selectolax and PyMuPDF, and Ollama for local embeddings.
 
 ## How it works
 
-So far, one piece: **document identity**. `src/ingest/hashing.py` hashes a document's raw bytes with SHA-256 in a single streaming pass, and derives chunk ids from the document hash, the processing lineage and the chunk number. Because every id comes from its inputs, a retried step writes the same rows again instead of new ones. That property is what the later phases build on.
+**Document identity.** `src/ingest/hashing.py` hashes a document's raw bytes with SHA-256 and derives chunk ids from the document hash, the processing lineage and the chunk number. Because every id comes from its inputs, a retried step writes the same rows again instead of new ones.
+
+**Upload, hash, store once.** `POST /documents` reads the upload in 1 MiB blocks and hashes it in the same pass. The bytes go to SeaweedFS under `raw/<sha256>`: the same file always lands on the same key, so writing it twice is harmless (and skipped when the object is already there). Then one Postgres transaction records the document (`ON CONFLICT DO NOTHING`, keyed by the hash) and the arrival. Upload the same file three times under three names and you get one document, three arrivals and one stored object.
+
+An optional `Idempotency-Key` header makes a retried request safe too: the same key with the same file returns the stored first response byte for byte, and the same key with a different file is refused with HTTP 409. The media type comes from the file's first bytes (`%PDF-` or not), never from its name.
 
 ```mermaid
 flowchart LR
-    B[raw bytes] -->|SHA-256, one pass| H[document id]
-    H --> C["chunk id = sha256(doc id | lineage | chunk no)"]
+    C[curl upload] --> API[api]
+    API -->|sha256 while reading| API
+    API -->|raw/sha256, written once| SW[(SeaweedFS)]
+    API -->|documents, arrivals, idempotency_keys| PG[(Postgres)]
 ```
 
-The full design (queue, stages, all-or-nothing publishing, reconciler) is described in the build plan and arrives phase by phase.
+The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction) and `src/ingest/blobstores.py` (S3, local disk and in-memory stores behind one `BlobStore` Protocol in `src/ingest/ports.py`).
 
 ## Build status
 
 | Phase | What it adds | Status |
 | --- | --- | --- |
-| 0 | Skeleton, document hashing, CLI shell, CI gate | Done in this pull request |
-| 1 | Upload API, hash while streaming, store each file once | Planned |
+| 0 | Skeleton, document hashing, CLI shell, CI gate | Done |
+| 1 | Upload API, hash while reading, store each file once | Done |
 | 2 | Job queue, three workers, parse and chunk stages | Planned |
 | 3 | Rules-based metadata | Planned |
 | 4 | All-or-nothing publishing to the search index | Planned |
@@ -54,35 +69,46 @@ The full design (queue, stages, all-or-nothing publishing, reconciler) is descri
 | 8 | Ollama metadata extraction (optional) | Planned |
 | 9 | Kill-a-worker demo | Planned |
 
-The `ingest` CLI already lists every planned subcommand; the ones that are not built yet say which phase adds them and exit with status 2.
+The `ingest` CLI already lists every planned subcommand. `ingest db migrate` and `ingest blobs init` work; the others say which phase adds them and exit with status 2.
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/) 0.14.0 or newer. uv installs Python 3.15 for you.
+You need Docker with Compose v2, and [uv](https://docs.astral.sh/uv/) 0.14.0 or newer for development (uv installs Python 3.15 for you).
 
 ```bash
 git clone https://github.com/seanreed1111/idempotent-ingestion-pipeline
 cd idempotent-ingestion-pipeline
-uv sync
 cp .env.example .env          # fake development values only; .env is git-ignored
-uv run ingest --help
+docker compose up -d --wait api
+curl -F file=@tests/fixtures/edgar/amendment-15-sample.htm http://127.0.0.1:8000/documents
+curl -F file=@tests/fixtures/edgar/amendment-15-sample.htm http://127.0.0.1:8000/documents
 ```
 
-On WSL, keep the clone in the Linux file system (for example `~/code/`), not under `/mnt/c`.
+Both uploads return the same `sha256`; the first says `"is_new_document":true` and the second `false`. `GET /documents/<sha256>` lists every arrival. Compose starts Postgres and SeaweedFS, waits for them to be healthy, runs the one-shot `migrate` and `blob-init` containers, and only then starts the API. Every port is bound to `127.0.0.1`. `docker compose watch` syncs edits under `src/` into the running containers.
 
-Issue tracking uses [beads](https://github.com/gastownhall/beads) 1.4.0. After cloning, run `bd bootstrap` (or `bd init` if you are starting fresh) to load the issues, then `bd ready` to see what is next. beads installs its git hooks through `core.hooksPath`, and its pre-commit hook also runs the [pre-commit](https://pre-commit.com/) checks (gitleaks and ruff), so you don't run `pre-commit install` separately.
+On WSL, keep the clone in the Linux file system (for example `~/code/`), not under `/mnt/c`: file access is much faster and `compose watch` sees changes reliably.
+
+The test fixture `tests/fixtures/edgar/amendment-15-sample.htm` is a synthetic, EDGAR-shaped exhibit written for this repo, not an SEC filing.
+
+Issue tracking uses [beads](https://github.com/gastownhall/beads) 1.4.0. After cloning, run `bd bootstrap` to load the issues, then `bd ready` to see what is next. beads installs its git hooks through `core.hooksPath`, and its pre-commit hook also runs the [pre-commit](https://pre-commit.com/) checks (gitleaks and ruff), so you don't run `pre-commit install` separately.
 
 ## Testing and CI
 
 ```bash
-uv run pytest                 # unit and contract tests
-uv run ruff check && uv run ruff format --check
-uv run ty check
-gitleaks git                  # reads .gitleaks.toml
+uv sync
+uv run pytest                     # unit and contract tests, no Docker needed
+uv run pytest -m integration      # real Postgres and SeaweedFS via testcontainers (needs Docker)
+docker compose up -d --wait api && uv run pytest -m e2e   # against the running stack
+uv run ruff check && uv run ruff format --check && uv run ty check
+gitleaks git                      # reads .gitleaks.toml
 uvx zizmor==1.33.1 .github/workflows/
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same checks on every push to `main` and every pull request, with read-only permissions, every action pinned to a full commit SHA, and gitleaks verified by checksum before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
+Integration tests can also use servers you already run: set `INGEST_TEST_DATABASE_URL` (any Postgres with pgvector; each session creates and drops its own database) and `INGEST_TEST_S3_ENDPOINT` (SeaweedFS started with `deploy/seaweedfs/s3.json`).
+
+Every `BlobStore` implementation (S3, local disk, memory) passes the same contract test suite in `tests/contract/`. The phase 1 done check is `tests/integration/test_upload_idempotency.py`: two uploads give one document, two arrivals and one stored object; a replayed `Idempotency-Key` returns an identical body; a reused key with other bytes gets 409; twenty concurrent uploads of one file create one document.
+
+CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
 
 ## License
 

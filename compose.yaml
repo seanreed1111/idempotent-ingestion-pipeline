@@ -1,0 +1,82 @@
+# compose.yaml: the base stack. `docker compose up -d --wait api`
+name: ingest
+
+x-app: &app
+  build: .
+  image: ingest-app:dev
+  env_file: .env
+  environment:
+    INGEST_BLOB_STORE_USES_S3: "true"       # Compose always uses SeaweedFS
+    INGEST_S3_ENDPOINT_URL: http://seaweedfs:8333
+    INGEST_LOG_USES_JSON: "true"
+  depends_on:
+    postgres:  { condition: service_healthy }
+    migrate:   { condition: service_completed_successfully }
+    blob-init: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg18-trixie
+    environment:
+      POSTGRES_USER: ingest
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (cp .env.example .env)}
+      POSTGRES_DB: ingest
+    volumes:
+      - pgdata:/var/lib/postgresql             # PG18+ mount point
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ingest -d ingest"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    # The image's entrypoint already adds -dir=/data for `server`.
+    # Small volumes: by default each 30 GB volume counts against free disk, and every
+    # bucket wants 7 of them, so a laptop or CI runner could not create a bucket.
+    command: >-
+      server -ip=seaweedfs -ip.bind=0.0.0.0
+      -master.volumeSizeLimitMB=512 -volume.max=100
+      -s3 -s3.config=/etc/seaweedfs/s3.json
+    volumes:
+      - blobs:/data
+      - ./deploy/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    ports: ["127.0.0.1:8333:8333"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    command: ["ingest", "db", "migrate"]       # alembic upgrade head; safe to repeat
+    depends_on:                                # replaces the anchor's depends_on
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  blob-init:
+    <<: *app
+    command: ["ingest", "blobs", "init"]       # creates the bucket if it is missing
+    depends_on:
+      seaweedfs: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["uvicorn", "ingest.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    develop:
+      watch:
+        - { action: sync+restart, path: ./src, target: /app/src }
+        - { action: rebuild, path: ./uv.lock }
+
+volumes:
+  pgdata:
+  blobs:
