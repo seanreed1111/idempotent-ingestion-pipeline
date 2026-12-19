@@ -1,0 +1,1 @@
+"""Idempotent document ingestion pipeline."""

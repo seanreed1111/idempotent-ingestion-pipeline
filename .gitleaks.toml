@@ -1,0 +1,10 @@
+# gitleaks 8.25+ syntax: [[allowlists]] replaced [allowlist].
+# Every fake secret in this repo (.env.example, fixtures, tests) contains FAKEFAKEFAKE.
+title = "idempotent-ingestion-pipeline gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake test and development secrets"
+regexes = ['''FAKEFAKEFAKE''']
