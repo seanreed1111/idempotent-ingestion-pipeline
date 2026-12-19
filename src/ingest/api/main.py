@@ -28,6 +28,7 @@ from ingest.logging import configure_logging, log
 from ingest.pipeline import PipelineSpec
 from ingest.ports import BlobStore, Dispatcher
 from ingest.queue import app as queue_app
+from ingest.replay import dead_stages
 
 
 def create_app(
@@ -116,6 +117,11 @@ def create_app(
             status_code=result.status_code,
             media_type="application/json",
         )
+
+    @app.get("/dead")
+    async def list_dead_stages(request: Request) -> list[dict]:
+        """The dead-letter list: stages that gave up after their last retry."""
+        return await dead_stages(request.app.state.engine)
 
     @app.get("/documents/{sha256}")
     async def read_document(request: Request, sha256: str) -> dict:

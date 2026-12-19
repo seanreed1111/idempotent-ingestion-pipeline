@@ -1,14 +1,14 @@
-"""procrastinate tasks: one per stage, plus the periodic stalled-job recovery.
+"""procrastinate tasks: one per stage, plus the periodic reconciler.
 
 Each task is a thin wrapper: it builds the "will procrastinate retry this?"
 question from its own retry strategy and hands the work to the stage function.
 """
 
-import structlog
 from procrastinate import JobContext, RetryStrategy
 
 from ingest.config import StageRetrySettings
 from ingest.queue import app
+from ingest.reconciler import reconcile
 from ingest.runtime import get_runtime
 from ingest.stages import STAGE_FUNCTIONS
 from ingest.stages.base import WillRetry
@@ -40,18 +40,12 @@ for _stage in STAGE_FUNCTIONS:
     _register(_stage)
 
 
-@app.periodic(cron="* * * * *", periodic_id="retry_stalled_jobs")
-@app.task(name="retry_stalled_jobs", queueing_lock="retry_stalled_jobs", pass_context=True)
-async def retry_stalled_jobs(context: JobContext, timestamp: int) -> None:
-    """Re-queue jobs whose worker stopped sending heartbeats (killed, crashed, lost).
+@app.periodic(cron="* * * * *", periodic_id="reconcile")
+@app.task(name="reconcile", queueing_lock="reconcile", lock="reconcile", pass_context=True)
+async def reconcile_task(context: JobContext, timestamp: int) -> None:
+    """Every minute: repair missing generations, lost jobs, stalled workers and garbage.
 
-    Workers heartbeat every 10 seconds; a job counts as stalled after 30 seconds
-    without one. The stage_runs row is still "running", so the retried job claims
-    it again and redoes the work with upserts.
+    procrastinate dedupes periodic defers per tick, so three workers still produce
+    one job a minute; the queueing lock and lock stop two runs overlapping.
     """
-    log = structlog.get_logger("ingest")
-    for job in await context.app.job_manager.get_stalled_jobs():
-        if job.task_name == "retry_stalled_jobs":
-            continue
-        await context.app.job_manager.retry_job(job)
-        log.info("stalled job re-queued", job_id=job.id, task=job.task_name, lock=job.lock)
+    await reconcile(get_runtime(), context.app.job_manager)

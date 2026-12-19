@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 4: the whole path from upload to a searchable index. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. The self-healing reconciler, real embeddings and the demo are still to come; the [build status](#build-status) table says what works today.
+> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 5: the whole path from upload to a searchable index, and a reconciler that repairs it on its own. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. Real embeddings, EDGAR fetching and the demo are still to come; the [build status](#build-status) table says what works today.
 
 ## Why this exists
 
@@ -37,7 +37,7 @@ What the repo uses today:
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): the reconciler that repairs anything left behind, real embeddings with Ollama (opt-in; the default today is a fast, deterministic fake embedder), and fetching filings from SEC EDGAR.
+Planned for later phases (not in the code yet): real embeddings with Ollama (opt-in; the default today is a fast, deterministic fake embedder), and fetching filings from SEC EDGAR.
 
 ## How it works
 
@@ -67,7 +67,9 @@ flowchart LR
 
 Every row is keyed by a *lineage* such as `parse:1>chunk:1`. Raising a stage's version in `src/ingest/pipeline.py` (or with `INGEST_STAGE_VERSION_OVERRIDES='{"chunk": 2}'`) changes the lineage from that stage on, so only that stage and later ones need to re-run.
 
-Two procrastinate locks keep this safe to repeat: a queueing lock allows one waiting job per stage and generation, and a per-document lock stops two stages of one document running at once while different documents run in parallel. When a worker dies mid-job, its heartbeat stops; a periodic task re-queues jobs whose worker has been silent for 30 seconds, and the retried stage redoes its work with upserts. A stage that keeps failing is retried with backoff, then marked `dead` (the dead-letter list) and its generation `failed`.
+Two procrastinate locks keep this safe to repeat: a queueing lock allows one waiting job per stage and generation, and a per-document lock stops two stages of one document running at once while different documents run in parallel. A stage that keeps failing is retried with backoff, then marked `dead` (the dead-letter list, `GET /dead`) and its generation `failed`. After a fix, `ingest replay --sha <hash> --stage embed` resets that stage and queues it again.
+
+**The reconciler makes the tables true again.** A periodic task runs every minute (`src/ingest/reconciler.py`). It creates today's generation for any document that lacks one, so raising a stage version re-indexes every document while reusing the stages that didn't change. It re-queues any pending stage row whose job was lost (the row is the promise, the job is the delivery), and re-queues jobs whose worker stopped sending heartbeats for 30 seconds, which is how a killed worker's job gets finished. After a grace period (24 hours by default) it deletes superseded generations and unused chunks, and empties failed generations but keeps their row, so a poisoned document is not retried every day.
 
 ```mermaid
 flowchart LR
@@ -77,7 +79,7 @@ flowchart LR
     W --> SW[(SeaweedFS)]
     W --> PG[(stage_runs, chunks, index_entries)]
     S[search] --> LV[live_index view] --> PG
-    R[stalled-job recovery, every minute] -.-> Q
+    R[reconciler, every minute] -.->|lost or stalled jobs| Q
 ```
 
 The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction), `src/ingest/stages/base.py` (claim, skip, mark done, dead letters), `src/ingest/tasks.py` (the queue tasks and stalled-job recovery), `src/ingest/metadata.py` (the rules), `src/ingest/stages/publish.py` (the all-or-nothing switch) and `src/ingest/ports.py` (the `BlobStore`, `Parser`, `MetadataExtractor`, `Embedder` and `Dispatcher` Protocols).
@@ -91,7 +93,7 @@ The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/i
 | 2 | Job queue, three workers, parse and chunk stages, stalled-job recovery | Done |
 | 3 | Rules-based metadata | Done |
 | 4 | Embed into staging, all-or-nothing publish, `live_index` | Done |
-| 5 | Self-healing reconciler, dead letters, version bumps | Planned |
+| 5 | Reconciler, stalled jobs, dead letters, replay, version bumps | Done |
 | 6 | Real embeddings with Ollama (opt-in) | Planned |
 | 7 | Fetching filings from SEC EDGAR | Planned |
 | 8 | Ollama metadata extraction (optional) | Planned |
@@ -126,7 +128,7 @@ Issue tracking uses [beads](https://github.com/gastownhall/beads) 1.4.0. After c
 uv sync
 uv run pytest                     # unit and contract tests, no Docker needed
 uv run pytest -m integration      # real Postgres and SeaweedFS via testcontainers (needs Docker)
-INGEST_ALLOWS_FAULT_INJECTION=true INGEST_FAULT_PARSE_DELAY_MS=8000 \
+INGEST_ALLOWS_FAULT_INJECTION=true INGEST_FAULT_PARSE_DELAY_MS=8000 INGEST_FAULT_EMBED_DELAY_MS=1000 \
   docker compose up -d --wait api worker && uv run pytest -m e2e   # against the running stack
 uv run ruff check && uv run ruff format --check && uv run ty check
 gitleaks git                      # reads .gitleaks.toml
@@ -141,6 +143,8 @@ The phase 4 done checks prove the all-or-nothing rule:
 - `tests/integration/test_poisoned_chunk.py`: an embedder that always rejects chunk 7 of a re-index leaves search showing the previous generation exactly; the new generation ends `failed` and publish never runs.
 - `tests/integration/test_crash_by_cancellation.py`: a "crash" after 5 embed batches leaves nothing visible; the retry embeds only the remaining chunks, with no duplicates.
 - `tests/integration/test_reader_never_sees_half.py`: a reader polls `live_index` every 50 ms during a slowed-down re-index and only ever sees one complete generation. Its negative control moves the pointer before embedding, the way a naive pipeline would, and the same reader catches the half-built state, which proves the test can fail.
+
+The phase 5 done checks are `tests/integration/test_reconciler.py` (a deleted job is re-queued in one run; a stuck chain is repaired; bumping the chunk version re-runs chunk, metadata, embed and publish for every document but not parse; cleanup after the grace period; a failed generation is never re-created; replay after a fix) and `tests/e2e/test_kill_a_worker.py`, which SIGKILLs the exact worker container that is part-way through embedding a document and checks that search never sees half of it and that it goes live, complete and with no duplicate entries, with no manual step.
 
 CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
 

@@ -76,9 +76,10 @@ jobs:
     permissions:
       contents: read
     env:
-      # A slow parse gives the kill-during-parse test time to kill the workers.
+      # Slow parse and embed steps give the kill tests time to kill workers mid-job.
       INGEST_ALLOWS_FAULT_INJECTION: "true"
       INGEST_FAULT_PARSE_DELAY_MS: "8000"
+      INGEST_FAULT_EMBED_DELAY_MS: "1000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
