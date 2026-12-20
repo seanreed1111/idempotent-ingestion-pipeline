@@ -3,7 +3,8 @@
 A lineage is the list of stage versions a result was built with, like
 "parse:1>chunk:2". Raise a stage's version and every lineage from that stage on
 changes, so exactly that stage and the later ones re-run; earlier results are
-reused. Later phases add metadata, embed and publish to STAGES.
+reused. The embed step also records the embedding model ("embed:1@<model>"), so a
+new model is a new lineage too.
 """
 
 from dataclasses import dataclass, field
@@ -11,8 +12,11 @@ from typing import Final
 
 from ingest.config import Settings
 
-STAGES: Final = ("parse", "chunk", "metadata")
-STAGE_VERSIONS: Final = {"parse": 1, "chunk": 1, "metadata": 1}
+STAGES: Final = ("parse", "chunk", "metadata", "embed", "publish")
+STAGE_VERSIONS: Final = {"parse": 1, "chunk": 1, "metadata": 1, "embed": 1, "publish": 1}
+
+HASH_EMBED_MODEL: Final = "hash-embedder-v1"
+"""The fake embedder's model name; the default until real embeddings are switched on."""
 
 
 def stage_versions(overrides: dict[str, int]) -> dict[str, int]:
@@ -23,8 +27,13 @@ def stage_versions(overrides: dict[str, int]) -> dict[str, int]:
     return STAGE_VERSIONS | overrides
 
 
-def lineage_upto(stage: str, versions: dict[str, int]) -> str:
-    parts = [f"{s}:{versions[s]}" for s in STAGES[: STAGES.index(stage) + 1]]
+def lineage_upto(stage: str, versions: dict[str, int], embed_model: str) -> str:
+    parts = []
+    for s in STAGES[: STAGES.index(stage) + 1]:
+        part = f"{s}:{versions[s]}"
+        if s == "embed":
+            part += f"@{embed_model}"  # a new model is a new lineage
+        parts.append(part)
     return ">".join(parts)
 
 
@@ -38,15 +47,20 @@ class PipelineSpec:
     """Today's stage versions, as every stage and the reconciler see them."""
 
     versions: dict[str, int] = field(default_factory=lambda: dict(STAGE_VERSIONS))
+    embed_model: str = HASH_EMBED_MODEL
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> PipelineSpec:
-        return cls(versions=stage_versions(settings.stage_version_overrides))
+    def from_settings(
+        cls, settings: Settings, *, embed_model: str = HASH_EMBED_MODEL
+    ) -> PipelineSpec:
+        return cls(
+            versions=stage_versions(settings.stage_version_overrides), embed_model=embed_model
+        )
 
     def lineage(self, stage: str) -> str:
-        return lineage_upto(stage, self.versions)
+        return lineage_upto(stage, self.versions, self.embed_model)
 
     def generation_lineage(self) -> str:
-        """The lineage a complete index generation is built with (publish excluded)."""
-        last = [s for s in STAGES if s != "publish"][-1]
-        return self.lineage(last)
+        """The lineage a complete index generation is built with. It stops at embed:
+        publish's version never changes the stored data."""
+        return self.lineage("embed")

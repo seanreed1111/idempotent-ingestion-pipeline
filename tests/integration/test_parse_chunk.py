@@ -34,6 +34,8 @@ async def test_parse_then_chunk(pipeline, amendment_15) -> None:
         "parse": "done",
         "chunk": "done",
         "metadata": "done",
+        "embed": "done",
+        "publish": "done",
     }
     expected = chunk_document(HtmlParser().parse(amendment_15), CHUNK_PARAMS[1])
     ids = await _chunk_ids(pipeline.rt.engine, sha)

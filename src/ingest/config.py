@@ -61,6 +61,12 @@ class Settings(StageRetrySettings):
     fault_parse_delay_ms: int = Field(default=0, ge=0)
     """Sleep this long inside the parse stage, so a test can kill a worker mid-parse."""
 
+    fault_embed_delay_ms: int = Field(default=0, ge=0)
+    """Sleep this long before each embed batch, for the kill demo and the reader test."""
+
+    embed_dimensions: int = Field(default=1024, gt=0)
+    """Vector length; checked on every batch (the index column is vector(1024))."""
+
     @model_validator(mode="after")
     def _s3_needs_credentials(self) -> Settings:
         if self.blob_store_uses_s3 and not (self.s3_access_key_id and self.s3_secret_access_key):

@@ -2,9 +2,10 @@
 
 A Protocol goes where there are at least two real implementations today, one of
 them a fast fake for tests. Every implementation of a Protocol passes the same
-shared contract test suite. Later phases add SourceFetcher and Embedder here.
+shared contract test suite. Phase 7 adds SourceFetcher here.
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from ingest.models import FilingMetadata, ParsedDoc
@@ -48,6 +49,15 @@ class MetadataExtractor(Protocol):
     name: str  # 'rules' or 'ollama:<model>'; stored with the result
 
     async def extract(self, doc: ParsedDoc) -> FilingMetadata: ...
+
+
+class Embedder(Protocol):
+    """Text to vectors. `model` goes into the embed lineage."""
+
+    model: str
+    dimensions: int
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 
 class Dispatcher(Protocol):

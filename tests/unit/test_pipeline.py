@@ -6,7 +6,18 @@ from ingest.pipeline import PipelineSpec, lineage_upto, next_stage, stage_versio
 
 
 def test_lineage_lists_versions_in_stage_order() -> None:
-    assert lineage_upto("chunk", {"parse": 1, "chunk": 2}) == "parse:1>chunk:2"
+    versions = {"parse": 1, "chunk": 2, "metadata": 1, "embed": 1, "publish": 1}
+    assert lineage_upto("chunk", versions, "m") == "parse:1>chunk:2"
+    assert lineage_upto("embed", versions, "m") == "parse:1>chunk:2>metadata:1>embed:1@m"
+
+
+def test_a_new_embedding_model_is_a_new_generation() -> None:
+    assert PipelineSpec(embed_model="a").generation_lineage() != (
+        PipelineSpec(embed_model="b").generation_lineage()
+    )
+    assert PipelineSpec(embed_model="a").lineage("chunk") == PipelineSpec(embed_model="b").lineage(
+        "chunk"
+    )
 
 
 def test_bumping_chunk_keeps_parse_lineage() -> None:
@@ -25,4 +36,5 @@ def test_unknown_override_is_rejected() -> None:
 def test_next_stage_chain_ends() -> None:
     assert next_stage("parse") == "chunk"
     assert next_stage("chunk") == "metadata"
-    assert next_stage("metadata") is None
+    assert next_stage("embed") == "publish"
+    assert next_stage("publish") is None
