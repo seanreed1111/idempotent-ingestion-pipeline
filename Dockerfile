@@ -6,6 +6,8 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
+# The manifest ships in the image: docker compose exec api ingest corpus load corpus/quantum.toml
+COPY corpus ./corpus
 # Editable install, so the src/ that `docker compose watch` syncs is what runs.
 RUN uv sync --locked --no-dev
 

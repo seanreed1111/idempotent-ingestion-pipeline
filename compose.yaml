@@ -73,6 +73,8 @@ services:
     <<: *app
     command: ["uvicorn", "ingest.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports: ["127.0.0.1:8000:8000"]
+    volumes:
+      - ./inbox:/app/inbox:ro                  # docker compose exec api ingest inbox load /app/inbox
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s

@@ -9,6 +9,7 @@ It runs every minute and does four things, each safe to repeat:
 2. Lost jobs: every pending or failed stage row (or running row older than ten
    minutes) with no waiting or running job carrying its queueing lock is queued
    again. The row is the promise; the job is the delivery (the outbox pattern).
+   EDGAR fetch_requests rows get the same check.
 3. Stalled workers: jobs whose worker stopped sending heartbeats for 30 seconds
    are re-queued.
 4. Garbage, after the grace period: superseded generations are deleted (their
@@ -33,6 +34,7 @@ LOST_RUNNING_AFTER_MINUTES = 10
 class ReconcileReport:
     generations_ensured: int = 0
     lost_jobs_requeued: list[Deferral] = field(default_factory=list)
+    lost_fetches_requeued: list[str] = field(default_factory=list)
     stalled_jobs_retried: int = 0
     generations_deleted: int = 0
     failed_entries_deleted: int = 0
@@ -96,6 +98,34 @@ async def _requeue_lost_jobs(rt: Runtime, report: ReconcileReport) -> None:
     for r in rows:
         await rt.dispatcher.defer(r.stage, r.sha256, r.generation_id)
         report.lost_jobs_requeued.append(Deferral(r.stage, r.sha256, r.generation_id))
+
+    # The same promise/delivery check for EDGAR downloads.
+    async with rt.engine.connect() as conn:
+        urls = (
+            (
+                await conn.execute(
+                    text(
+                        """
+                    SELECT f.url FROM fetch_requests f
+                     WHERE (f.status IN ('pending', 'failed')
+                            OR (f.status = 'running'
+                                AND f.started_at < now() - make_interval(mins => :lost_after)))
+                       AND NOT EXISTS (
+                         SELECT 1 FROM procrastinate_jobs j
+                          WHERE j.queueing_lock = 'fetch:' || f.url
+                            AND j.status IN ('todo', 'doing'))
+                     ORDER BY f.url
+                    """
+                    ),
+                    {"lost_after": LOST_RUNNING_AFTER_MINUTES},
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for url in urls:
+        await rt.dispatcher.defer_fetch(url)
+        report.lost_fetches_requeued.append(url)
 
 
 async def _retry_stalled_jobs(job_manager: JobManager, report: ReconcileReport) -> None:

@@ -12,6 +12,7 @@ from ingest.reconciler import reconcile
 from ingest.runtime import get_runtime
 from ingest.stages import STAGE_FUNCTIONS
 from ingest.stages.base import WillRetry
+from ingest.stages.fetch import run_fetch
 
 _retry_settings = StageRetrySettings()
 STAGE_RETRY = RetryStrategy(
@@ -38,6 +39,12 @@ def _register(stage: str) -> None:
 
 for _stage in STAGE_FUNCTIONS:
     _register(_stage)
+
+
+@app.task(name="fetch", retry=STAGE_RETRY, pass_context=True)
+async def fetch_task(context: JobContext, url: str) -> None:
+    """Download one EDGAR URL and take it in like an upload (see stages/fetch.py)."""
+    await run_fetch(get_runtime(), url, _will_retry(context))
 
 
 @app.periodic(cron="* * * * *", periodic_id="reconcile")

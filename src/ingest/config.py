@@ -77,6 +77,16 @@ class Settings(StageRetrySettings):
     embed_dimensions: int = Field(default=1024, gt=0)
     """Vector length; checked on every batch (the index column is vector(1024))."""
 
+    sec_user_agent: str | None = None
+    """Required to fetch from EDGAR: your project name and a contact address, as SEC asks.
+    Keep it in your local .env; nothing personal is committed."""
+
+    sec_max_requests_per_second: float = Field(default=8, gt=0, le=10)
+    """Cap for EDGAR requests across all workers; SEC's limit is 10."""
+
+    api_url: str = "http://localhost:8000"
+    """Where `ingest inbox load` posts files (inside the api container: itself)."""
+
     @model_validator(mode="after")
     def _s3_needs_credentials(self) -> Settings:
         if self.blob_store_uses_s3 and not (self.s3_access_key_id and self.s3_secret_access_key):

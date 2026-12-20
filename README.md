@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 6: the whole path from upload to a searchable index, a reconciler that repairs it on its own, and opt-in real embeddings with Ollama. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. EDGAR fetching and the demo are still to come; the [build status](#build-status) table says what works today.
+> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 7: the whole path from upload or an SEC EDGAR download to a searchable index, a reconciler that repairs it on its own, and opt-in real embeddings with Ollama. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. The scripted demo is still to come; the [build status](#build-status) table says what works today.
 
 ## Why this exists
 
@@ -31,14 +31,15 @@ What the repo uses today:
 | pypdf | 7.4.2 | PDF text with page numbers; pure Python, BSD-licensed |
 | Pydantic / pydantic-settings | 2.14.4 / 2.16.4 | Typed settings from `INGEST_*` environment variables, and the `ingest` CLI from the same models |
 | structlog | 26.1.0 | JSON logs in containers with the document hash attached |
-| httpx2 | 2.18.1 | Async HTTP client for Ollama calls (and EDGAR later); drives the API in tests |
+| httpx2 | 2.18.1 | Async HTTP client for EDGAR and Ollama calls; drives the API in tests |
+| tenacity | 9.2.1 | Backoff on EDGAR's HTTP 429 and 5xx answers only |
 | pytest, Hypothesis, testcontainers | 9.2.0, 6.177.1, 4.15.0 | Unit, property and real-Postgres integration tests |
 | ruff + ty | 0.17.8 + 1.5.0 | Lint, format and type checks in one fast toolchain |
 | gitleaks | 8.30.1 | Blocks committed secrets in pre-commit and CI |
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): fetching filings from SEC EDGAR.
+Planned for later phases (not in the code yet): a scripted kill-a-worker demo and optional model-based metadata.
 
 ## How it works
 
@@ -55,6 +56,8 @@ flowchart LR
     API -->|raw/sha256, written once| SW[(SeaweedFS)]
     API -->|documents, arrivals, idempotency_keys| PG[(Postgres)]
 ```
+
+**Filings from SEC EDGAR.** `corpus/quantum.toml` lists the Quantum Corporation term loan filings (the 2021 agreement, its sixteen amendments, a waiver and an agency agreement) by URL. `ingest corpus load corpus/quantum.toml` records one `fetch_requests` row per URL and queues a fetch for each one that isn't done, so loading twice fetches each file once. The fetcher sends the User-Agent SEC asks for (from your local `INGEST_SEC_USER_AGENT`; it refuses to start without one), runs one fetch at a time across all workers at no more than 8 requests a second (SEC allows 10), and backs off on HTTP 429 and 5xx. Downloaded bytes are taken in exactly like an upload. If sec.gov can't be reached, drop the files into `inbox/` and run `ingest inbox load /app/inbox`: the same bytes become the same document either way. The filings are fetched at run time and never committed.
 
 **Stages, queued one at a time.** A new document's upload transaction also creates its first *generation* (one complete attempt to index it) and a `pending` row in `stage_runs` for the parse stage. After the commit, the parse job is queued. Three workers take jobs from procrastinate. Each stage claims its `stage_runs` row (skipping it if it is already `done`), does its work with upserts, marks itself done and queues the next stage:
 
@@ -96,7 +99,7 @@ The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/i
 | 4 | Embed into staging, all-or-nothing publish, `live_index` | Done |
 | 5 | Reconciler, stalled jobs, dead letters, replay, version bumps | Done |
 | 6 | Real embeddings with Ollama (opt-in) | Done |
-| 7 | Fetching filings from SEC EDGAR | Planned |
+| 7 | Fetching filings from SEC EDGAR, offline inbox loading | Done |
 | 8 | Ollama metadata extraction (optional) | Planned |
 | 9 | Kill-a-worker demo | Planned |
 
@@ -124,6 +127,13 @@ docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait api worker
 ```
 
 Put `COMPOSE_FILE=compose.yaml:compose.ollama.yaml` in `.env` to make that the default.
+
+To load the real Quantum filings, set `INGEST_SEC_USER_AGENT="<your project> <your email>"` in `.env` (SEC asks automated clients to identify themselves), restart the stack, then run:
+
+```bash
+docker compose exec api ingest corpus load corpus/quantum.toml
+docker compose exec api ingest index stats
+```
 
 On WSL, keep the clone in the Linux file system (for example `~/code/`), not under `/mnt/c`: file access is much faster and `compose watch` sees changes reliably.
 
@@ -154,6 +164,8 @@ The phase 4 done checks prove the all-or-nothing rule:
 - `tests/integration/test_reader_never_sees_half.py`: a reader polls `live_index` every 50 ms during a slowed-down re-index and only ever sees one complete generation. Its negative control moves the pointer before embedding, the way a naive pipeline would, and the same reader catches the half-built state, which proves the test can fail.
 
 The phase 5 done checks are `tests/integration/test_reconciler.py` (a deleted job is re-queued in one run; a stuck chain is repaired; bumping the chunk version re-runs chunk, metadata, embed and publish for every document but not parse; cleanup after the grace period; a failed generation is never re-created; replay after a fix) and `tests/e2e/test_kill_a_worker.py`, which SIGKILLs the exact worker container that is part-way through embedding a document and checks that search never sees half of it and that it goes live, complete and with no duplicate entries, with no manual step.
+
+The phase 7 done check is `tests/integration/test_corpus_load.py`: with a fixture fetcher, loading a manifest twice fetches each file once and creates no duplicate documents; a file uploaded by hand and the same file fetched later are one document; and a missing User-Agent fails the fetch without useless retries until the setting is fixed and the load is run again. `tests/unit/test_edgar_fetcher.py` covers the User-Agent, the backoff and the rate limit against a mock server; CI never calls sec.gov.
 
 Anything that depends on a model lives in a separate, non-blocking workflow (`.github/workflows/model-lane.yml`, nightly or by hand). It starts the stack with Ollama and checks that a document indexes with real vectors; a model problem shows up there and never fails a pull request.
 

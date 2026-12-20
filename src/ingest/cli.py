@@ -6,10 +6,17 @@ needs it; until then it says which phase adds it and exits with status 2.
 """
 
 import sys
+from pathlib import Path
 from typing import Literal, NoReturn
 
 from pydantic import BaseModel
-from pydantic_settings import BaseSettings, CliApp, CliSubCommand, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    CliApp,
+    CliPositionalArg,
+    CliSubCommand,
+    SettingsConfigDict,
+)
 
 from ingest.config import Settings, get_settings
 from ingest.logging import configure_logging
@@ -95,10 +102,28 @@ class Index(BaseModel):
 
 
 class CorpusLoad(BaseModel):
-    """Queue every filing listed in a corpus manifest for fetching."""
+    """Queue every filing listed in a corpus manifest for fetching. Safe to repeat."""
 
-    def cli_cmd(self) -> None:
-        _not_built_yet("corpus load", 7)
+    manifest: CliPositionalArg[Path]
+
+    async def cli_cmd(self) -> None:
+        from ingest.corpus import load_corpus
+        from ingest.queue import app
+        from ingest.runtime import get_runtime
+
+        settings = _settings()
+        if not settings.sec_user_agent:
+            print(
+                "warning: INGEST_SEC_USER_AGENT is not set; fetches will fail until it is.",
+                file=sys.stderr,
+            )
+        async with app.open_async():
+            rt = get_runtime()
+            report = await load_corpus(rt.engine, rt.dispatcher, self.manifest)
+        print(
+            f"{report.filings} filings: {report.queued} queued, "
+            f"{report.already_done} already fetched"
+        )
 
 
 class Corpus(BaseModel):
@@ -111,10 +136,16 @@ class Corpus(BaseModel):
 
 
 class InboxLoad(BaseModel):
-    """Upload every file in a folder through the API."""
+    """Upload every file in a folder through the API (the offline path)."""
 
-    def cli_cmd(self) -> None:
-        _not_built_yet("inbox load", 7)
+    folder: CliPositionalArg[Path]
+
+    async def cli_cmd(self) -> None:
+        from ingest.corpus import load_inbox
+
+        settings = _settings()
+        for name, status, sha in await load_inbox(settings.api_url, self.folder):
+            print(f"{status} {sha[:12]} {name}")
 
 
 class Inbox(BaseModel):
