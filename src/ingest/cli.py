@@ -1,13 +1,13 @@
 """The `ingest` command line.
 
 Built on pydantic-settings' CliApp, so the CLI and the app share one way of
-reading configuration. Each subcommand is filled in by the build phase that
-needs it; until then it says which phase adds it and exits with status 2.
+reading configuration. Commands that need the database read INGEST_* settings;
+`ingest demo` runs on the host and drives Docker Compose.
 """
 
 import sys
 from pathlib import Path
-from typing import Literal, NoReturn
+from typing import Literal
 
 from pydantic import BaseModel
 from pydantic_settings import (
@@ -26,11 +26,6 @@ def _settings() -> Settings:
     settings = get_settings()
     configure_logging(uses_json=settings.log_uses_json)
     return settings
-
-
-def _not_built_yet(command: str, phase: int) -> NoReturn:
-    print(f"`ingest {command}` is not built yet; it arrives in phase {phase}.", file=sys.stderr)
-    raise SystemExit(2)
 
 
 class DbMigrate(BaseModel):
@@ -179,10 +174,17 @@ class Replay(BaseModel):
 
 
 class Demo(BaseModel):
-    """Run the kill-a-worker demo."""
+    """Run the kill-a-worker demo from your shell (needs Docker; see docs/kill-a-worker-demo.md)."""
+
+    corpus: bool = False
+    """Load the Quantum filings from EDGAR instead of the local demo files."""
+
+    api_url: str = "http://127.0.0.1:8000"
 
     def cli_cmd(self) -> None:
-        _not_built_yet("demo", 9)
+        from ingest.demo import main as run
+
+        run(self.api_url, use_corpus=self.corpus)
 
 
 class IngestCli(BaseSettings):

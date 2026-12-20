@@ -2,13 +2,15 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 7: the whole path from upload or an SEC EDGAR download to a searchable index, a reconciler that repairs it on its own, and opt-in real embeddings with Ollama. Each file is stored exactly once, three queue workers parse, chunk, tag and embed it, and the document goes live in one all-or-nothing step, so a crash or a bad chunk never shows up in search. The scripted demo is still to come; the [build status](#build-status) table says what works today.
+> **Status:** the pipeline, its crash tests and the demo are built (phases 0 to 7 and 9 of the build plan). The optional model-based metadata extractor (phase 8) is still planned; the [build status](#build-status) table has the details.
 
 ## Why this exists
 
 Every data team eventually asks the same nervous questions. Did last night's load run twice? Did a crash halfway through leave half a document in search? If we re-run the job, will we get duplicates? Most pipelines answer with "probably not", and the answer only gets tested when something breaks.
 
-This project answers them by design. A document is identified by a fingerprint of its exact bytes, so uploading the same file three times stores it once. A document only becomes searchable in one all-or-nothing step, after every stage of its processing has succeeded, so a crash or a bad page leaves search showing the previous complete version, never a partial one. The end goal is a 30-second demo: kill the workers mid-run, restart them, and watch the counts come out exactly right.
+This project answers them by design. A document is identified by a fingerprint of its exact bytes, so uploading the same file three times stores it once. A document only becomes searchable in one all-or-nothing step, after every stage of its processing has succeeded, so a crash or a bad page leaves search showing the previous complete version, never a partial one. The demo shows it in about 30 seconds of watching: re-index everything, kill every worker halfway, restart them, and the counts come out exactly right with no manual step.
+
+The target documents are real: the Quantum Corporation term loan agreement and its sixteen amendments, pulled from SEC EDGAR, the kind of "many similar documents, each one distinct" corpus a lender's analysts work with.
 
 ## Tech stack at a glance
 
@@ -39,7 +41,7 @@ What the repo uses today:
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): a scripted kill-a-worker demo and optional model-based metadata.
+Not in the code yet: optional model-based metadata (phase 8).
 
 ## How it works
 
@@ -88,6 +90,17 @@ flowchart LR
 
 The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction), `src/ingest/stages/base.py` (claim, skip, mark done, dead letters), `src/ingest/tasks.py` (the queue tasks and stalled-job recovery), `src/ingest/metadata.py` (the rules), `src/ingest/stages/publish.py` (the all-or-nothing switch) and `src/ingest/ports.py` (the `BlobStore`, `Parser`, `MetadataExtractor`, `Embedder` and `Dispatcher` Protocols).
 
+For the full design, with diagrams and code references, see [docs/architecture.md](docs/architecture.md).
+
+## The kill-a-worker demo
+
+```bash
+cp .env.example .env
+make demo
+```
+
+The demo starts the stack, loads the documents and waits until they are live. It then redeploys with a new chunker version and a slowed-down embed step, kills all three workers in the middle of the re-index and starts them again. It prints what search sees at every step: the old, complete versions until the moment each document switches to its new one. Step by step, with the commands to run by hand: [docs/kill-a-worker-demo.md](docs/kill-a-worker-demo.md).
+
 ## Build status
 
 | Phase | What it adds | Status |
@@ -100,10 +113,10 @@ The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/i
 | 5 | Reconciler, stalled jobs, dead letters, replay, version bumps | Done |
 | 6 | Real embeddings with Ollama (opt-in) | Done |
 | 7 | Fetching filings from SEC EDGAR, offline inbox loading | Done |
-| 8 | Ollama metadata extraction (optional) | Planned |
-| 9 | Kill-a-worker demo | Planned |
+| 8 | Ollama metadata extraction (optional, non-blocking) | Planned |
+| 9 | Kill-a-worker demo, architecture doc, this README | Done |
 
-The `ingest` CLI already lists every planned subcommand. `ingest db migrate` and `ingest blobs init` work; the others say which phase adds them and exit with status 2.
+The `ingest` CLI: `db migrate`, `blobs init`, `index stats`, `corpus load`, `inbox load`, `replay` and `demo`.
 
 ## Setup
 
@@ -170,6 +183,22 @@ The phase 7 done check is `tests/integration/test_corpus_load.py`: with a fixtur
 Anything that depends on a model lives in a separate, non-blocking workflow (`.github/workflows/model-lane.yml`, nightly or by hand). It starts the stack with Ollama and checks that a document indexes with real vectors; a model problem shows up there and never fails a pull request.
 
 CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
+
+## Configuration
+
+All settings are `INGEST_*` environment variables read by one Pydantic settings class (`src/ingest/config.py`). Two-choice settings are booleans whose false value is the safe default. The ones you are most likely to set:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `INGEST_DATABASE_URL` | required | `postgresql+psycopg://...` (set in `.env`) |
+| `INGEST_BLOB_STORE_USES_S3` | `false` | true: SeaweedFS over S3 (Compose sets true); false: a local folder |
+| `INGEST_EMBEDDER_USES_OLLAMA` | `false` | true: real embeddings from Ollama (`compose.ollama.yaml` sets it) |
+| `INGEST_SEC_USER_AGENT` | unset | your project name and contact address; required to fetch from EDGAR |
+| `INGEST_SEC_MAX_REQUESTS_PER_SECOND` | `8` | EDGAR request cap (SEC allows 10) |
+| `INGEST_STAGE_VERSION_OVERRIDES` | `{}` | raise stage versions without a code change, e.g. `{"chunk": 2}` |
+| `INGEST_STAGE_MAX_ATTEMPTS` | `5` | retries per stage job before it is marked dead |
+| `INGEST_RECONCILER_GRACE_HOURS` | `24` | how long superseded and failed generations are kept |
+| `INGEST_ALLOWS_FAULT_INJECTION` | `false` | must be true for any `INGEST_FAULT_*` delay to apply (demo and tests) |
 
 ## License
 
