@@ -67,6 +67,13 @@ class Settings(StageRetrySettings):
     reconciler_grace_hours: float = Field(default=24, ge=0)
     """How long failed and superseded generations are kept before cleanup."""
 
+    embedder_uses_ollama: bool = False
+    """true: real embeddings from Ollama (compose.ollama.yaml); false: the fast HashEmbedder."""
+
+    ollama_url: str = "http://ollama:11434"
+    embed_model: str = "qwen3-embedding:0.6b"
+    """The Ollama embedding model; part of the embed lineage when Ollama is on."""
+
     embed_dimensions: int = Field(default=1024, gt=0)
     """Vector length; checked on every batch (the index column is vector(1024))."""
 

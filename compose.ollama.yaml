@@ -1,0 +1,30 @@
+# compose.ollama.yaml: real embeddings. Use with:
+#   docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait api worker
+# or put COMPOSE_FILE=compose.yaml:compose.ollama.yaml in .env to make it the default.
+services:
+  ollama:
+    image: ollama/ollama:0.40.24
+    volumes: ["models:/root/.ollama"]       # the model is downloaded once, then kept
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  ollama-pull:
+    image: ollama/ollama:0.40.24
+    environment: { OLLAMA_HOST: "ollama:11434" }
+    entrypoint: ["ollama", "pull", "qwen3-embedding:0.6b"]
+    depends_on: { ollama: { condition: service_healthy } }
+    restart: "no"
+
+  api:
+    environment: { INGEST_EMBEDDER_USES_OLLAMA: "true", INGEST_OLLAMA_URL: "http://ollama:11434" }
+
+  worker:
+    environment: { INGEST_EMBEDDER_USES_OLLAMA: "true", INGEST_OLLAMA_URL: "http://ollama:11434" }
+    depends_on:
+      ollama-pull: { condition: service_completed_successfully }
+
+volumes:
+  models:

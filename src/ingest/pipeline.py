@@ -37,6 +37,11 @@ def lineage_upto(stage: str, versions: dict[str, int], embed_model: str) -> str:
     return ">".join(parts)
 
 
+def embed_model_for(settings: Settings) -> str:
+    """The model name that goes into the embed lineage for these settings."""
+    return settings.embed_model if settings.embedder_uses_ollama else HASH_EMBED_MODEL
+
+
 def next_stage(stage: str) -> str | None:
     i = STAGES.index(stage)
     return STAGES[i + 1] if i + 1 < len(STAGES) else None
@@ -50,12 +55,9 @@ class PipelineSpec:
     embed_model: str = HASH_EMBED_MODEL
 
     @classmethod
-    def from_settings(
-        cls, settings: Settings, *, embed_model: str = HASH_EMBED_MODEL
-    ) -> PipelineSpec:
-        return cls(
-            versions=stage_versions(settings.stage_version_overrides), embed_model=embed_model
-        )
+    def from_settings(cls, settings: Settings, *, embed_model: str | None = None) -> PipelineSpec:
+        versions = stage_versions(settings.stage_version_overrides)
+        return cls(versions=versions, embed_model=embed_model or embed_model_for(settings))
 
     def lineage(self, stage: str) -> str:
         return lineage_upto(stage, self.versions, self.embed_model)
