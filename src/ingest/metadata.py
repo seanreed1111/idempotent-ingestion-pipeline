@@ -1,13 +1,19 @@
-"""Rules-based metadata: facts read from the EDGAR header and the title page.
+"""Metadata: facts read from the EDGAR header and the title page.
 
-Fixed patterns only. A field the rules can't find stays None, because a missing
-filter value is safer than a wrong one.
+RulesExtractor uses fixed patterns only: a field the rules can't find stays None,
+because a missing filter value is safer than a wrong one. The optional Ollama
+extractor (off by default) only fills what the rules left empty.
 """
 
 import datetime as dt
 import re
 
+import httpx2
+from pydantic import BaseModel, Field
+
+from ingest.config import Settings
 from ingest.models import FilingMetadata, ParsedDoc
+from ingest.ports import MetadataExtractor
 
 _ORDINAL_WORDS = (
     "FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH ELEVENTH TWELFTH "
@@ -79,3 +85,91 @@ class RulesExtractor:
 
     async def extract(self, doc: ParsedDoc) -> FilingMetadata:
         return extract_rules(doc)
+
+
+class ModelFields(BaseModel):
+    """What the model is asked to fill. Unknown means null, never a guess."""
+
+    borrower: str | None = Field(default=None, description="The borrower's legal name")
+    agent: str | None = Field(default=None, description="The administrative agent's legal name")
+    facility_size_usd: int | None = Field(
+        default=None, description="Original principal amount of the term loans, in US dollars"
+    )
+    confidence: float = Field(ge=0, le=1, description="Your confidence in these answers, 0 to 1")
+
+
+_PROMPT = (
+    "You read the first page of a loan agreement filed with the SEC. Fill the JSON schema "
+    "from the text only. Use null for anything the text does not state. Do not guess.\n\n"
+    "TEXT:\n{text}"
+)
+
+
+class OllamaExtractor:
+    """Asks a local model (Ollama /api/chat with a JSON schema) for a few fields.
+
+    Optional, off by default (INGEST_METADATA_USES_OLLAMA). Its quality is measured
+    by the evals in evals/, which never fail CI.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        max_chars: int = 4000,
+    ) -> None:
+        self.model = model
+        self.name = f"ollama:{model}"
+        self.max_chars = max_chars
+        self._client = httpx2.AsyncClient(base_url=base_url, timeout=300, transport=transport)
+
+    async def extract_fields(self, doc: ParsedDoc) -> ModelFields:
+        text = " ".join([doc.title or "", *(b.text for b in doc.blocks)])[: self.max_chars]
+        response = await self._client.post(
+            "/api/chat",
+            json={
+                "model": self.model,
+                "messages": [{"role": "user", "content": _PROMPT.format(text=text)}],
+                "format": ModelFields.model_json_schema(),
+                "stream": False,
+                "options": {"temperature": 0},
+            },
+        )
+        response.raise_for_status()
+        return ModelFields.model_validate_json(response.json()["message"]["content"])
+
+    async def extract(self, doc: ParsedDoc) -> FilingMetadata:
+        fields = await self.extract_fields(doc)
+        return FilingMetadata(
+            borrower=fields.borrower,
+            agent=fields.agent,
+            facility_size_usd=fields.facility_size_usd,
+            model_confidence=fields.confidence,
+        )
+
+
+class RulesThenModelExtractor:
+    """Rules first; the model only fills fields the rules left empty. Rules always win."""
+
+    def __init__(self, rules: RulesExtractor, model: OllamaExtractor) -> None:
+        self.rules = rules
+        self.model = model
+        self.name = f"rules+{model.name}"
+
+    async def extract(self, doc: ParsedDoc) -> FilingMetadata:
+        ruled = await self.rules.extract(doc)
+        guessed = await self.model.extract(doc)
+        merged = ruled.model_dump()
+        for key, value in guessed.model_dump().items():
+            if merged.get(key) is None:
+                merged[key] = value
+        return FilingMetadata.model_validate(merged)
+
+
+def build_metadata_extractor(settings: Settings) -> MetadataExtractor:
+    if settings.metadata_uses_ollama:
+        model = OllamaExtractor(base_url=settings.ollama_url, model=settings.metadata_model)
+        return RulesThenModelExtractor(RulesExtractor(), model)
+    return RulesExtractor()

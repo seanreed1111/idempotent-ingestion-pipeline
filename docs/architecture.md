@@ -74,7 +74,7 @@ erDiagram
 | `stage_runs` | `(sha256, stage, lineage)` | the source of truth for "what is done" | `src/ingest/migrations/versions/0002_stage_runs_generations_chunks.py::18` |
 | `generations` | `id`, unique `(sha256, lineage)` | one complete attempt to index a document | 0002 |
 | `chunks` | `chunk_id` (derived) | chunk text per chunk lineage | 0002 |
-| `document_metadata` | `(sha256, lineage)` | rules-based facts per filing | 0003 |
+| `document_metadata` | `(sha256, lineage)` | facts per filing: rules, plus the optional model's fills and confidence | 0003 |
 | `index_entries` | `(generation_id, chunk_id)` | staged vectors, invisible until their generation is active | `src/ingest/migrations/versions/0004_index_entries_live_index.py::19` |
 | `fetch_requests` | `url` | EDGAR URLs to download | 0005 |
 
@@ -113,7 +113,7 @@ The code is `src/ingest/documents.py::65`. Concurrent requests with the same `Id
 
 This section explains how versions decide what re-runs.
 
-Stages and their versions live in one place (`src/ingest/pipeline.py::15`): parse, chunk, metadata, embed, publish. A lineage lists the versions a result was built with, e.g. `parse:1>chunk:2>metadata:1>embed:1@hash-embedder-v1` (`src/ingest/pipeline.py::30`). The embed part records the model, so a new model is a new lineage. Chunk sizes belong to the chunk version (`src/ingest/chunking.py::15`), not to a setting.
+Stages and their versions live in one place (`src/ingest/pipeline.py::15`): parse, chunk, metadata, embed, publish. A lineage lists the versions a result was built with, e.g. `parse:1>chunk:2>metadata:1>embed:1@hash-embedder-v1` (`src/ingest/pipeline.py::30`). The embed part records the model, so a new model is a new lineage. When the optional metadata model is on, the metadata part records it too (`metadata:1@rules+ollama:qwen3.5:4b`). Chunk sizes belong to the chunk version (`src/ingest/chunking.py::15`), not to a setting.
 
 A generation is one attempt to index a document with one full lineage (`src/ingest/generations.py::26`). Raising chunk to version 2 changes the lineage from chunk onward: the reconciler creates a new generation per document, the parse row for `parse:1` is already done and is reused, and chunk, metadata, embed and publish run for the new lineage while search keeps serving the old generation.
 
@@ -206,7 +206,7 @@ This section lists the `typing.Protocol` interfaces in `src/ingest/ports.py` and
 | `BlobStore` | `S3BlobStore` (SeaweedFS), `LocalDiskBlobStore`, `MemoryBlobStore` | `src/ingest/ports.py::14`, `src/ingest/blobstores.py` |
 | `SourceFetcher` | `EdgarFetcher`, `FixtureFetcher` | `src/ingest/ports.py::38`, `src/ingest/fetchers.py` |
 | `Parser` | `HtmlParser` (selectolax), `PdfParser` (pypdf) | `src/ingest/ports.py::44`, `src/ingest/parsers.py` |
-| `MetadataExtractor` | `RulesExtractor` | `src/ingest/ports.py::52`, `src/ingest/metadata.py` |
+| `MetadataExtractor` | `RulesExtractor`, `OllamaExtractor`, `RulesThenModelExtractor` (rules always win) | `src/ingest/ports.py::52`, `src/ingest/metadata.py` |
 | `Embedder` | `HashEmbedder`, `OllamaEmbedder` | `src/ingest/ports.py::60`, `src/ingest/embedders.py` |
 | `Dispatcher` | `ProcrastinateDispatcher`, `InlineDispatcher` | `src/ingest/ports.py::69`, `src/ingest/dispatchers.py` |
 

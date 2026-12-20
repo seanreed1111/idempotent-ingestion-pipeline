@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from ingest.config import Settings, get_settings
 from ingest.embedders import HashEmbedder, build_embedder
 from ingest.fetchers import EdgarFetcher
-from ingest.metadata import RulesExtractor
+from ingest.metadata import RulesExtractor, build_metadata_extractor
 from ingest.pipeline import PipelineSpec
 from ingest.ports import BlobStore, Dispatcher, Embedder, MetadataExtractor, SourceFetcher
 
@@ -37,7 +37,11 @@ class Runtime:
 
     def refresh_spec(self) -> None:
         """Rebuild the stage versions from settings and the embedder's model."""
-        self.spec = PipelineSpec.from_settings(self.settings, embed_model=self.embedder.model)
+        self.spec = PipelineSpec.from_settings(
+            self.settings,
+            embed_model=self.embedder.model,
+            metadata_extractor=self.metadata_extractor.name,
+        )
 
 
 _runtime: Runtime | None = None
@@ -60,6 +64,7 @@ def get_runtime() -> Runtime:
             blobs=build_blob_store(settings),
             dispatcher=ProcrastinateDispatcher(app),
             embedder=build_embedder(settings),
+            metadata_extractor=build_metadata_extractor(settings),
         )
     return _runtime
 

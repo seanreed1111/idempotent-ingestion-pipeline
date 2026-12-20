@@ -43,3 +43,29 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose -f compose.yaml -f compose.ollama.yaml down -v
+
+  metadata-eval:
+    name: Ollama metadata evals (non-blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Start Ollama and pull the metadata model
+        run: |
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.24
+          for _ in $(seq 1 30); do docker exec ollama ollama list && break; sleep 2; done
+          docker exec ollama ollama pull qwen3.5:4b
+      - run: uv run python evals/metadata_eval.py --ollama-url http://127.0.0.1:11434 --model qwen3.5:4b
+      - name: Stop Ollama
+        if: always()
+        run: docker rm -f ollama

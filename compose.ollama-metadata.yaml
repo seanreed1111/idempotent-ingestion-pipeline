@@ -1,0 +1,22 @@
+# compose.ollama-metadata.yaml: the optional model step for metadata, on top of real
+# embeddings. The rules still run first and always win; the model only fills the facts
+# the rules can't read (today: the facility size). Use with:
+#   docker compose -f compose.yaml -f compose.ollama.yaml -f compose.ollama-metadata.yaml \
+#     up -d --wait api worker
+# Turning it on changes the metadata lineage, so every document re-runs metadata, embed
+# and publish once (parse and chunk are reused).
+services:
+  ollama-pull-metadata:
+    image: ollama/ollama:0.40.24
+    environment: { OLLAMA_HOST: "ollama:11434" }
+    entrypoint: ["ollama", "pull", "qwen3.5:4b"]
+    depends_on: { ollama: { condition: service_healthy } }
+    restart: "no"
+
+  api:
+    environment: { INGEST_METADATA_USES_OLLAMA: "true", INGEST_METADATA_MODEL: "qwen3.5:4b" }
+
+  worker:
+    environment: { INGEST_METADATA_USES_OLLAMA: "true", INGEST_METADATA_MODEL: "qwen3.5:4b" }
+    depends_on:
+      ollama-pull-metadata: { condition: service_completed_successfully }

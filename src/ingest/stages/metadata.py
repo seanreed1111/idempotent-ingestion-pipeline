@@ -24,15 +24,18 @@ async def run_metadata(rt: Runtime, sha256: str, generation_id: int, will_retry:
             body = await rt.blobs.get(parsed_key(sha256, rt.spec.lineage("parse")))
             doc = ParsedDoc.model_validate_json(body)
             extractor = rt.metadata_extractor
-            fields = (await extractor.extract(doc)).model_dump_json()
+            meta = await extractor.extract(doc)
+            fields = meta.model_dump_json()
             async with rt.engine.begin() as conn:
                 await conn.execute(
                     text(
                         """
-                        INSERT INTO document_metadata (sha256, lineage, fields, extractor)
-                        VALUES (:sha256, :lineage, CAST(:fields AS jsonb), :extractor)
+                        INSERT INTO document_metadata
+                               (sha256, lineage, fields, extractor, confidence)
+                        VALUES (:sha256, :lineage, CAST(:fields AS jsonb), :extractor, :confidence)
                         ON CONFLICT (sha256, lineage) DO UPDATE
-                          SET fields = EXCLUDED.fields, extractor = EXCLUDED.extractor
+                          SET fields = EXCLUDED.fields, extractor = EXCLUDED.extractor,
+                              confidence = EXCLUDED.confidence
                         """
                     ),
                     {
@@ -40,6 +43,7 @@ async def run_metadata(rt: Runtime, sha256: str, generation_id: int, will_retry:
                         "lineage": lineage,
                         "fields": fields,
                         "extractor": extractor.name,
+                        "confidence": meta.model_confidence,
                     },
                 )
                 await run.mark_done(

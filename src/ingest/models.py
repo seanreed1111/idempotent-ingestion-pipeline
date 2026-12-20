@@ -38,3 +38,5 @@ class FilingMetadata(BaseModel):
     amendment_number: int | None = None  # "AMENDMENT NO. 15" or "FIFTEENTH AMENDMENT"
     borrower: str | None = None
     agent: str | None = None
+    facility_size_usd: int | None = None  # only the optional model extractor fills this
+    model_confidence: float | None = None  # the model's own 0-1 confidence, when one was used
