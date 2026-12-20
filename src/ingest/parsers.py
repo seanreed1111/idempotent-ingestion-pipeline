@@ -7,7 +7,6 @@ by the media type sniffed at upload.
 
 import io
 import re
-from typing import ClassVar
 
 from pypdf import PdfReader
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
@@ -53,7 +52,7 @@ def _has_block_child(node: Node) -> bool:
 
 
 class HtmlParser:
-    media_types: ClassVar[frozenset[str]] = frozenset({"text/html"})
+    media_types: frozenset[str] = frozenset({"text/html"})
 
     def parse(self, data: bytes) -> ParsedDoc:
         raw = data.decode("utf-8", errors="replace")
@@ -92,7 +91,7 @@ class HtmlParser:
 
 
 class PdfParser:
-    media_types: ClassVar[frozenset[str]] = frozenset({"application/pdf"})
+    media_types: frozenset[str] = frozenset({"application/pdf"})
 
     def parse(self, data: bytes) -> ParsedDoc:
         reader = PdfReader(io.BytesIO(data))

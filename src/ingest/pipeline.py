@@ -11,8 +11,8 @@ from typing import Final
 
 from ingest.config import Settings
 
-STAGES: Final = ("parse", "chunk")
-STAGE_VERSIONS: Final = {"parse": 1, "chunk": 1}
+STAGES: Final = ("parse", "chunk", "metadata")
+STAGE_VERSIONS: Final = {"parse": 1, "chunk": 1, "metadata": 1}
 
 
 def stage_versions(overrides: dict[str, int]) -> dict[str, int]:

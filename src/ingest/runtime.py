@@ -9,8 +9,9 @@ from dataclasses import dataclass, field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ingest.config import Settings, get_settings
+from ingest.metadata import RulesExtractor
 from ingest.pipeline import PipelineSpec
-from ingest.ports import BlobStore, Dispatcher
+from ingest.ports import BlobStore, Dispatcher, MetadataExtractor
 
 
 @dataclass
@@ -19,6 +20,7 @@ class Runtime:
     engine: AsyncEngine
     blobs: BlobStore
     dispatcher: Dispatcher
+    metadata_extractor: MetadataExtractor = field(default_factory=RulesExtractor)
     spec: PipelineSpec = field(init=False)
 
     def __post_init__(self) -> None:

@@ -24,4 +24,5 @@ def test_unknown_override_is_rejected() -> None:
 
 def test_next_stage_chain_ends() -> None:
     assert next_stage("parse") == "chunk"
-    assert next_stage("chunk") is None
+    assert next_stage("chunk") == "metadata"
+    assert next_stage("metadata") is None

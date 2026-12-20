@@ -2,13 +2,12 @@
 
 A Protocol goes where there are at least two real implementations today, one of
 them a fast fake for tests. Every implementation of a Protocol passes the same
-shared contract test suite. Later phases add SourceFetcher, MetadataExtractor
-and Embedder here.
+shared contract test suite. Later phases add SourceFetcher and Embedder here.
 """
 
 from typing import Protocol
 
-from ingest.models import ParsedDoc
+from ingest.models import FilingMetadata, ParsedDoc
 
 
 class BlobStore(Protocol):
@@ -41,6 +40,14 @@ class Parser(Protocol):
     media_types: frozenset[str]
 
     def parse(self, data: bytes) -> ParsedDoc: ...
+
+
+class MetadataExtractor(Protocol):
+    """Fills FilingMetadata from a parsed document."""
+
+    name: str  # 'rules' or 'ollama:<model>'; stored with the result
+
+    async def extract(self, doc: ParsedDoc) -> FilingMetadata: ...
 
 
 class Dispatcher(Protocol):

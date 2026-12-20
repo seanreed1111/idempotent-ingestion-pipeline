@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 2: an upload API that stores each file exactly once, and three queue workers that parse and chunk it, recovering on their own when a worker is killed mid-job. Metadata, embeddings, search and the full demo are still to come; the [build status](#build-status) table says what works today.
+> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 3: an upload API that stores each file exactly once, and three queue workers that parse it, chunk it and read its key facts, recovering on their own when a worker is killed mid-job. Embeddings, search and the full demo are still to come; the [build status](#build-status) table says what works today.
 
 ## Why this exists
 
@@ -37,7 +37,7 @@ What the repo uses today:
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): rules-based metadata, embeddings (a fast fake by default, Ollama opt-in) and the all-or-nothing switch that makes a document searchable.
+Planned for later phases (not in the code yet): embeddings (a fast fake by default, Ollama opt-in) and the all-or-nothing switch that makes a document searchable.
 
 ## How it works
 
@@ -59,6 +59,7 @@ flowchart LR
 
 - **parse** re-hashes the stored bytes (a mismatch fails loudly), turns HTML or PDF into text blocks with sections and pages, and writes `parsed/<sha256>/<lineage>.json`.
 - **chunk** groups the blocks into chunks with ids derived from the document hash, the lineage and the chunk number, written with `ON CONFLICT DO UPDATE`, so a re-run rewrites the same rows.
+- **metadata** reads facts a search filter can trust from the EDGAR header and the title page with fixed rules: filing date, exhibit number, amendment number ("Amendment No. 15" or "Fifteenth Amendment"), agreement date, borrower and agent. A fact the rules can't find stays empty rather than guessed.
 
 Every row is keyed by a *lineage* such as `parse:1>chunk:1`. Raising a stage's version in `src/ingest/pipeline.py` (or with `INGEST_STAGE_VERSION_OVERRIDES='{"chunk": 2}'`) changes the lineage from that stage on, so only that stage and later ones need to re-run.
 
@@ -68,13 +69,13 @@ Two procrastinate locks keep this safe to repeat: a queueing lock allows one wai
 flowchart LR
     API[api] -->|outbox row + defer| Q[(procrastinate jobs in Postgres)]
     Q --> W[worker x3]
-    W --> P[parse] --> C[chunk]
+    W --> P[parse] --> C[chunk] --> M[metadata]
     W --> SW[(SeaweedFS)]
-    W --> PG[(stage_runs, chunks)]
+    W --> PG[(stage_runs, chunks, document_metadata)]
     R[stalled-job recovery, every minute] -.-> Q
 ```
 
-The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction), `src/ingest/stages/base.py` (claim, skip, mark done, dead letters), `src/ingest/tasks.py` (the queue tasks and stalled-job recovery) and `src/ingest/ports.py` (the `BlobStore`, `Parser` and `Dispatcher` Protocols).
+The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction), `src/ingest/stages/base.py` (claim, skip, mark done, dead letters), `src/ingest/tasks.py` (the queue tasks and stalled-job recovery), `src/ingest/metadata.py` (the rules) and `src/ingest/ports.py` (the `BlobStore`, `Parser`, `MetadataExtractor` and `Dispatcher` Protocols).
 
 ## Build status
 
@@ -83,7 +84,7 @@ The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/i
 | 0 | Skeleton, document hashing, CLI shell, CI gate | Done |
 | 1 | Upload API, hash while reading, store each file once | Done |
 | 2 | Job queue, three workers, parse and chunk stages, stalled-job recovery | Done |
-| 3 | Rules-based metadata | Planned |
+| 3 | Rules-based metadata | Done |
 | 4 | All-or-nothing publishing to the search index | Planned |
 | 5 | Self-healing reconciler, dead letters, version bumps | Planned |
 | 6 | Real embeddings with Ollama (opt-in) | Planned |
@@ -129,7 +130,7 @@ uvx zizmor==1.33.1 .github/workflows/
 
 Integration tests can also use servers you already run: set `INGEST_TEST_DATABASE_URL` (any Postgres with pgvector; each session creates and drops its own database) and `INGEST_TEST_S3_ENDPOINT` (SeaweedFS started with `deploy/seaweedfs/s3.json`).
 
-Every `BlobStore` implementation (S3, local disk, memory) passes the same contract test suite in `tests/contract/`. The phase 1 done check is `tests/integration/test_upload_idempotency.py`: two uploads give one document, two arrivals and one stored object; a replayed `Idempotency-Key` returns an identical body; a reused key with other bytes gets 409; twenty concurrent uploads of one file create one document. The phase 2 done checks are `tests/integration/test_parse_chunk.py` (a queued document ends with parse and chunk done, and re-running chunk leaves the same chunk ids and count) and `tests/e2e/test_kill_during_parse.py`, which kills all three workers in the middle of a parse, starts them again and checks the document still ends with exactly the expected chunks.
+Every `BlobStore` implementation (S3, local disk, memory) passes the same contract test suite in `tests/contract/`. The phase 1 done check is `tests/integration/test_upload_idempotency.py`: two uploads give one document, two arrivals and one stored object; a replayed `Idempotency-Key` returns an identical body; a reused key with other bytes gets 409; twenty concurrent uploads of one file create one document. The phase 2 done checks are `tests/integration/test_parse_chunk.py` (a queued document ends with parse and chunk done, and re-running chunk leaves the same chunk ids and count) and `tests/e2e/test_kill_during_parse.py`, which kills all three workers in the middle of a parse, starts them again and checks the document still ends with exactly the expected chunks. The phase 3 done check is `tests/unit/test_rules_metadata.py`: the fixture's amendment number, filing date, exhibit number and parties come out right.
 
 CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
 
