@@ -1,0 +1,10 @@
+.git
+.venv
+.beads
+.env
+var
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.hypothesis
+tests
