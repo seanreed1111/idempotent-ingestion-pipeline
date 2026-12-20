@@ -2,7 +2,7 @@
 
 A Docker Compose pipeline that turns a pile of loan filings into searchable chunks exactly once, for data and platform teams who need loads they can re-run without fear.
 
-> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 and 1: an upload API that hashes each file and stores it exactly once, running in Docker Compose. Processing, search and the crash demo are still to come; the [build status](#build-status) table says what works today.
+> **Status: in progress.** This repo is being built in public, one phase per pull request. Right now it holds phases 0 to 2: an upload API that stores each file exactly once, and three queue workers that parse and chunk it, recovering on their own when a worker is killed mid-job. Metadata, embeddings, search and the full demo are still to come; the [build status](#build-status) table says what works today.
 
 ## Why this exists
 
@@ -19,12 +19,15 @@ What the repo uses today:
 | Python | 3.15.3 | Current release; the whole pipeline is async Python |
 | uv | 0.14.0 | One fast tool for Python, dependencies and the lock file |
 | Docker Compose | v2 or newer | The whole stack starts with one command, on a laptop or in CI |
-| Postgres + pgvector | `pgvector/pgvector:1.0.0-pg18-trixie` | Documents, arrivals and (later) the job queue and vector index in one database |
+| Postgres + pgvector | `pgvector/pgvector:1.0.0-pg18-trixie` | Documents, the stage table, the job queue and (later) the vector index in one database |
+| procrastinate | 3.12.0 | A job queue that lives in that same Postgres: per-document locks, retries with backoff, periodic tasks, heartbeats |
 | SeaweedFS | 4.58 | Free, S3-compatible storage for raw files in one container (MinIO stopped publishing free images) |
 | FastAPI + uvicorn | 0.168.3 + 0.58.0 | Async upload and status API |
 | SQLAlchemy + psycopg | 2.1.10 + 3.3.10 | Async database access with hand-written SQL, one Postgres driver |
 | Alembic | 1.20.1 | Schema migrations, run by a one-shot `migrate` container |
 | aioboto3 | 15.5.0 | Async S3 client for SeaweedFS |
+| selectolax (lexbor) | 1.0.2 | Fast HTML-to-text for EDGAR `.htm` exhibits |
+| pypdf | 7.4.2 | PDF text with page numbers; pure Python, BSD-licensed |
 | Pydantic / pydantic-settings | 2.14.4 / 2.16.4 | Typed settings from `INGEST_*` environment variables, and the `ingest` CLI from the same models |
 | structlog | 26.1.0 | JSON logs in containers with the document hash attached |
 | httpx2 | 2.18.1 | Async HTTP client; drives the API in tests today, EDGAR and Ollama calls later |
@@ -34,7 +37,7 @@ What the repo uses today:
 | zizmor | 1.33.1 | Audits the GitHub Actions workflows for unsafe patterns |
 | beads (`bd`) | 1.4.0 | Issue tracking that lives in the repo: one epic per build phase |
 
-Planned for later phases (not in the code yet): the procrastinate job queue, parsing with selectolax and PyMuPDF, and Ollama for local embeddings.
+Planned for later phases (not in the code yet): rules-based metadata, embeddings (a fast fake by default, Ollama opt-in) and the all-or-nothing switch that makes a document searchable.
 
 ## How it works
 
@@ -52,7 +55,26 @@ flowchart LR
     API -->|documents, arrivals, idempotency_keys| PG[(Postgres)]
 ```
 
-The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction) and `src/ingest/blobstores.py` (S3, local disk and in-memory stores behind one `BlobStore` Protocol in `src/ingest/ports.py`).
+**Stages, queued one at a time.** A new document's upload transaction also creates its first *generation* (one complete attempt to index it) and a `pending` row in `stage_runs` for the parse stage. After the commit, the parse job is queued. Three workers take jobs from procrastinate. Each stage claims its `stage_runs` row (skipping it if it is already `done`), does its work with upserts, marks itself done and queues the next stage:
+
+- **parse** re-hashes the stored bytes (a mismatch fails loudly), turns HTML or PDF into text blocks with sections and pages, and writes `parsed/<sha256>/<lineage>.json`.
+- **chunk** groups the blocks into chunks with ids derived from the document hash, the lineage and the chunk number, written with `ON CONFLICT DO UPDATE`, so a re-run rewrites the same rows.
+
+Every row is keyed by a *lineage* such as `parse:1>chunk:1`. Raising a stage's version in `src/ingest/pipeline.py` (or with `INGEST_STAGE_VERSION_OVERRIDES='{"chunk": 2}'`) changes the lineage from that stage on, so only that stage and later ones need to re-run.
+
+Two procrastinate locks keep this safe to repeat: a queueing lock allows one waiting job per stage and generation, and a per-document lock stops two stages of one document running at once while different documents run in parallel. When a worker dies mid-job, its heartbeat stops; a periodic task re-queues jobs whose worker has been silent for 30 seconds, and the retried stage redoes its work with upserts. A stage that keeps failing is retried with backoff, then marked `dead` (the dead-letter list) and its generation `failed`.
+
+```mermaid
+flowchart LR
+    API[api] -->|outbox row + defer| Q[(procrastinate jobs in Postgres)]
+    Q --> W[worker x3]
+    W --> P[parse] --> C[chunk]
+    W --> SW[(SeaweedFS)]
+    W --> PG[(stage_runs, chunks)]
+    R[stalled-job recovery, every minute] -.-> Q
+```
+
+The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/ingest/documents.py` (the store-once transaction), `src/ingest/stages/base.py` (claim, skip, mark done, dead letters), `src/ingest/tasks.py` (the queue tasks and stalled-job recovery) and `src/ingest/ports.py` (the `BlobStore`, `Parser` and `Dispatcher` Protocols).
 
 ## Build status
 
@@ -60,7 +82,7 @@ The source files to start with: `src/ingest/api/main.py` (the endpoints), `src/i
 | --- | --- | --- |
 | 0 | Skeleton, document hashing, CLI shell, CI gate | Done |
 | 1 | Upload API, hash while reading, store each file once | Done |
-| 2 | Job queue, three workers, parse and chunk stages | Planned |
+| 2 | Job queue, three workers, parse and chunk stages, stalled-job recovery | Done |
 | 3 | Rules-based metadata | Planned |
 | 4 | All-or-nothing publishing to the search index | Planned |
 | 5 | Self-healing reconciler, dead letters, version bumps | Planned |
@@ -79,12 +101,12 @@ You need Docker with Compose v2, and [uv](https://docs.astral.sh/uv/) 0.14.0 or 
 git clone https://github.com/seanreed1111/idempotent-ingestion-pipeline
 cd idempotent-ingestion-pipeline
 cp .env.example .env          # fake development values only; .env is git-ignored
-docker compose up -d --wait api
+docker compose up -d --wait api worker
 curl -F file=@tests/fixtures/edgar/amendment-15-sample.htm http://127.0.0.1:8000/documents
 curl -F file=@tests/fixtures/edgar/amendment-15-sample.htm http://127.0.0.1:8000/documents
 ```
 
-Both uploads return the same `sha256`; the first says `"is_new_document":true` and the second `false`. `GET /documents/<sha256>` lists every arrival. Compose starts Postgres and SeaweedFS, waits for them to be healthy, runs the one-shot `migrate` and `blob-init` containers, and only then starts the API. Every port is bound to `127.0.0.1`. `docker compose watch` syncs edits under `src/` into the running containers.
+Both uploads return the same `sha256`; the first says `"is_new_document":true` and the second `false`. `GET /documents/<sha256>` lists every arrival, each stage's status and attempts, and the chunk count per lineage. Compose starts Postgres and SeaweedFS, waits for them to be healthy, runs the one-shot `migrate` and `blob-init` containers, and only then starts the API. Every port is bound to `127.0.0.1`. `docker compose watch` syncs edits under `src/` into the running containers.
 
 On WSL, keep the clone in the Linux file system (for example `~/code/`), not under `/mnt/c`: file access is much faster and `compose watch` sees changes reliably.
 
@@ -98,7 +120,8 @@ Issue tracking uses [beads](https://github.com/gastownhall/beads) 1.4.0. After c
 uv sync
 uv run pytest                     # unit and contract tests, no Docker needed
 uv run pytest -m integration      # real Postgres and SeaweedFS via testcontainers (needs Docker)
-docker compose up -d --wait api && uv run pytest -m e2e   # against the running stack
+INGEST_ALLOWS_FAULT_INJECTION=true INGEST_FAULT_PARSE_DELAY_MS=8000 \
+  docker compose up -d --wait api worker && uv run pytest -m e2e   # against the running stack
 uv run ruff check && uv run ruff format --check && uv run ty check
 gitleaks git                      # reads .gitleaks.toml
 uvx zizmor==1.33.1 .github/workflows/
@@ -106,7 +129,7 @@ uvx zizmor==1.33.1 .github/workflows/
 
 Integration tests can also use servers you already run: set `INGEST_TEST_DATABASE_URL` (any Postgres with pgvector; each session creates and drops its own database) and `INGEST_TEST_S3_ENDPOINT` (SeaweedFS started with `deploy/seaweedfs/s3.json`).
 
-Every `BlobStore` implementation (S3, local disk, memory) passes the same contract test suite in `tests/contract/`. The phase 1 done check is `tests/integration/test_upload_idempotency.py`: two uploads give one document, two arrivals and one stored object; a replayed `Idempotency-Key` returns an identical body; a reused key with other bytes gets 409; twenty concurrent uploads of one file create one document.
+Every `BlobStore` implementation (S3, local disk, memory) passes the same contract test suite in `tests/contract/`. The phase 1 done check is `tests/integration/test_upload_idempotency.py`: two uploads give one document, two arrivals and one stored object; a replayed `Idempotency-Key` returns an identical body; a reused key with other bytes gets 409; twenty concurrent uploads of one file create one document. The phase 2 done checks are `tests/integration/test_parse_chunk.py` (a queued document ends with parse and chunk done, and re-running chunk leaves the same chunk ids and count) and `tests/e2e/test_kill_during_parse.py`, which kills all three workers in the middle of a parse, starts them again and checks the document still ends with exactly the expected chunks.
 
 CI (`.github/workflows/ci.yml`) runs lint, unit, integration, an end-to-end job that builds and starts the Compose stack, gitleaks over the full history and zizmor, on every push to `main` and every pull request. Workflows start from `permissions: {}`, every action is pinned to a full commit SHA, and gitleaks is checksum-verified before it runs. Any fake password or key in the repo contains `FAKEFAKEFAKE`, and gitleaks is configured to allow exactly those.
 

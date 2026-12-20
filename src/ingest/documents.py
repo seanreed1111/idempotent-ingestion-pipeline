@@ -6,7 +6,9 @@ The order matters and is the whole idempotency story for arrivals:
    repeating the write is harmless; it is skipped when the object already exists
    with the same size.
 3. One transaction records the document (ON CONFLICT DO NOTHING), the arrival
-   and, when given, the Idempotency-Key with the response it produced.
+   and, when given, the Idempotency-Key with the response it produced. For a new
+   document the same transaction creates its first generation and a pending
+   stage_runs row (the outbox), and the first stage is queued after the commit.
 """
 
 import json
@@ -17,8 +19,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ingest.blobstores import raw_key
+from ingest.generations import Deferral, ensure_generation
 from ingest.hashing import is_sha256_hex
-from ingest.ports import BlobStore
+from ingest.pipeline import PipelineSpec
+from ingest.ports import BlobStore, Dispatcher
 
 MediaType = Literal["text/html", "application/pdf"]
 
@@ -68,6 +72,8 @@ async def record_arrival(
     filename: str | None = None,
     source_url: str | None = None,
     idempotency_key: str | None = None,
+    spec: PipelineSpec,
+    dispatcher: Dispatcher,
 ) -> StoredResponse:
     """Store the bytes once and record this arrival. Safe to repeat."""
     if not is_sha256_hex(sha256):
@@ -86,6 +92,7 @@ async def record_arrival(
     if await blobs.size(key) != len(data):
         await blobs.put(key, data)
 
+    deferral: Deferral | None = None
     async with engine.begin() as conn:
         if idempotency_key is not None:
             # Serialize concurrent requests carrying the same key, then check again.
@@ -116,6 +123,8 @@ async def record_arrival(
             )
         ).one_or_none()
         is_new = inserted is not None
+        if is_new:
+            deferral = await ensure_generation(conn, sha256, spec)
 
         doc = (
             await conn.execute(
@@ -170,6 +179,10 @@ async def record_arrival(
                     ),
                 },
             )
+    if deferral is not None:
+        # After the commit. If this process dies first, the pending row is still
+        # there and stalled/lost-job recovery delivers it.
+        await dispatcher.defer(deferral.stage, deferral.sha256, deferral.generation_id)
     return response
 
 
@@ -180,7 +193,8 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
             await conn.execute(
                 text(
                     """
-                    SELECT sha256, byte_size, media_type, first_seen_at, active_generation_id
+                    SELECT sha256, byte_size, media_type, first_seen_at, active_generation_id,
+                           text_sha256
                     FROM documents WHERE sha256 = :sha256
                     """
                 ),
@@ -200,6 +214,53 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
                 {"sha256": sha256},
             )
         ).all()
+        stages = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT stage, lineage, status, attempts, worker, last_error
+                    FROM stage_runs WHERE sha256 = :sha256
+                    ORDER BY started_at NULLS LAST, stage
+                    """
+                ),
+                {"sha256": sha256},
+            )
+        ).all()
+        generations = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT id, lineage, status, expected_chunks, last_error
+                    FROM generations WHERE sha256 = :sha256 ORDER BY id
+                    """
+                ),
+                {"sha256": sha256},
+            )
+        ).all()
+        chunk_counts = (
+            await conn.execute(
+                text(
+                    "SELECT lineage, count(*) AS n FROM chunks WHERE sha256 = :sha256 "
+                    "GROUP BY lineage ORDER BY lineage"
+                ),
+                {"sha256": sha256},
+            )
+        ).all()
+        same_text = (
+            (
+                await conn.execute(
+                    text(
+                        "SELECT sha256 FROM documents WHERE text_sha256 = :t AND sha256 <> :sha256 "
+                        "ORDER BY first_seen_at"
+                    ),
+                    {"t": doc.text_sha256, "sha256": sha256},
+                )
+            )
+            .scalars()
+            .all()
+            if doc.text_sha256
+            else []
+        )
     return {
         "sha256": doc.sha256,
         "byte_size": doc.byte_size,
@@ -216,4 +277,28 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
             }
             for a in arrivals
         ],
+        "stages": [
+            {
+                "stage": r.stage,
+                "lineage": r.lineage,
+                "status": r.status,
+                "attempts": r.attempts,
+                "worker": r.worker,
+                "last_error": r.last_error,
+            }
+            for r in stages
+        ],
+        "generations": [
+            {
+                "id": g.id,
+                "lineage": g.lineage,
+                "status": g.status,
+                "expected_chunks": g.expected_chunks,
+                "last_error": g.last_error,
+            }
+            for g in generations
+        ],
+        "chunks_by_lineage": {c.lineage: c.n for c in chunk_counts},
+        # Flag only, never merged: a conformed copy and an original can both matter.
+        "same_text_as": list(same_text),
     }

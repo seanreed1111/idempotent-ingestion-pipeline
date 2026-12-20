@@ -1,4 +1,4 @@
-# compose.yaml: the base stack. `docker compose up -d --wait api`
+# compose.yaml: the base stack. `docker compose up -d --wait api worker`
 name: ingest
 
 x-app: &app
@@ -9,6 +9,11 @@ x-app: &app
     INGEST_BLOB_STORE_USES_S3: "true"       # Compose always uses SeaweedFS
     INGEST_S3_ENDPOINT_URL: http://seaweedfs:8333
     INGEST_LOG_USES_JSON: "true"
+    # Interpolated from your shell (or .env) when you run `docker compose up`, so
+    # `VAR=value docker compose up -d worker` reaches the containers.
+    INGEST_ALLOWS_FAULT_INJECTION: ${INGEST_ALLOWS_FAULT_INJECTION:-false}
+    INGEST_FAULT_PARSE_DELAY_MS: ${INGEST_FAULT_PARSE_DELAY_MS:-0}
+    INGEST_STAGE_VERSION_OVERRIDES: ${INGEST_STAGE_VERSION_OVERRIDES:-}   # empty = no overrides
   depends_on:
     postgres:  { condition: service_healthy }
     migrate:   { condition: service_completed_successfully }
@@ -51,7 +56,7 @@ services:
 
   migrate:
     <<: *app
-    command: ["ingest", "db", "migrate"]       # alembic upgrade head; safe to repeat
+    command: ["ingest", "db", "migrate"]       # queue schema if missing, then alembic; repeatable
     depends_on:                                # replaces the anchor's depends_on
       postgres: { condition: service_healthy }
     restart: "no"
@@ -72,6 +77,18 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+    develop:
+      watch:
+        - { action: sync+restart, path: ./src, target: /app/src }
+        - { action: rebuild, path: ./uv.lock }
+
+  worker:
+    <<: *app
+    command: ["procrastinate", "--app=ingest.queue.app", "worker",
+              "--concurrency=1", "--shutdown-graceful-timeout=25"]
+    deploy:
+      replicas: 3
+    stop_grace_period: 30s                     # SIGTERM, 25 s to finish the job, then SIGKILL
     develop:
       watch:
         - { action: sync+restart, path: ./src, target: /app/src }

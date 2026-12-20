@@ -1,0 +1,57 @@
+"""procrastinate tasks: one per stage, plus the periodic stalled-job recovery.
+
+Each task is a thin wrapper: it builds the "will procrastinate retry this?"
+question from its own retry strategy and hands the work to the stage function.
+"""
+
+import structlog
+from procrastinate import JobContext, RetryStrategy
+
+from ingest.config import StageRetrySettings
+from ingest.queue import app
+from ingest.runtime import get_runtime
+from ingest.stages import STAGE_FUNCTIONS
+from ingest.stages.base import WillRetry
+
+_retry_settings = StageRetrySettings()
+STAGE_RETRY = RetryStrategy(
+    max_attempts=_retry_settings.stage_max_attempts,
+    exponential_wait=_retry_settings.stage_retry_exponential_wait,
+)
+
+
+def _will_retry(context: JobContext) -> WillRetry:
+    def decide(exc: BaseException) -> bool:
+        assert context.job is not None
+        return STAGE_RETRY.get_retry_decision(exception=exc, job=context.job) is not None
+
+    return decide
+
+
+def _register(stage: str) -> None:
+    async def run(context: JobContext, sha256: str, generation_id: int) -> None:
+        await STAGE_FUNCTIONS[stage](get_runtime(), sha256, generation_id, _will_retry(context))
+
+    run.__name__ = f"{stage}_task"
+    app.task(name=stage, retry=STAGE_RETRY, pass_context=True)(run)
+
+
+for _stage in STAGE_FUNCTIONS:
+    _register(_stage)
+
+
+@app.periodic(cron="* * * * *", periodic_id="retry_stalled_jobs")
+@app.task(name="retry_stalled_jobs", queueing_lock="retry_stalled_jobs", pass_context=True)
+async def retry_stalled_jobs(context: JobContext, timestamp: int) -> None:
+    """Re-queue jobs whose worker stopped sending heartbeats (killed, crashed, lost).
+
+    Workers heartbeat every 10 seconds; a job counts as stalled after 30 seconds
+    without one. The stage_runs row is still "running", so the retried job claims
+    it again and redoes the work with upserts.
+    """
+    log = structlog.get_logger("ingest")
+    for job in await context.app.job_manager.get_stalled_jobs():
+        if job.task_name == "retry_stalled_jobs":
+            continue
+        await context.app.job_manager.retry_job(job)
+        log.info("stalled job re-queued", job_id=job.id, task=job.task_name, lock=job.lock)
