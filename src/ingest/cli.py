@@ -6,7 +6,7 @@ needs it; until then it says which phase adds it and exits with status 2.
 """
 
 import sys
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, CliApp, CliSubCommand, SettingsConfigDict
@@ -129,8 +129,22 @@ class Inbox(BaseModel):
 class Replay(BaseModel):
     """Reset a dead stage of one document and queue it again."""
 
-    def cli_cmd(self) -> None:
-        _not_built_yet("replay", 5)
+    sha: str
+    stage: Literal["parse", "chunk", "metadata", "embed", "publish"]
+
+    async def cli_cmd(self) -> None:
+        from ingest.queue import app
+        from ingest.replay import ReplayError, replay
+        from ingest.runtime import get_runtime
+
+        _settings()
+        async with app.open_async():
+            try:
+                d = await replay(get_runtime(), self.sha, self.stage)
+            except ReplayError as exc:
+                print(f"cannot replay: {exc}", file=sys.stderr)
+                raise SystemExit(1) from None
+        print(f"queued {d.stage} for {d.sha256[:12]} (generation {d.generation_id})")
 
 
 class Demo(BaseModel):

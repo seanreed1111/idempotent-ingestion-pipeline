@@ -230,8 +230,10 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
             await conn.execute(
                 text(
                     """
-                    SELECT id, lineage, status, expected_chunks, last_error
-                    FROM generations WHERE sha256 = :sha256 ORDER BY id
+                    SELECT g.id, g.lineage, g.status, g.expected_chunks, g.last_error,
+                           (SELECT count(*) FROM index_entries e WHERE e.generation_id = g.id)
+                             AS staged_entries
+                    FROM generations g WHERE g.sha256 = :sha256 ORDER BY g.id
                     """
                 ),
                 {"sha256": sha256},
@@ -301,6 +303,7 @@ async def get_document(engine: AsyncEngine, sha256: str) -> dict[str, Any] | Non
                 "lineage": g.lineage,
                 "status": g.status,
                 "expected_chunks": g.expected_chunks,
+                "staged_entries": g.staged_entries,
                 "last_error": g.last_error,
             }
             for g in generations

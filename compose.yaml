@@ -13,6 +13,7 @@ x-app: &app
     # `VAR=value docker compose up -d worker` reaches the containers.
     INGEST_ALLOWS_FAULT_INJECTION: ${INGEST_ALLOWS_FAULT_INJECTION:-false}
     INGEST_FAULT_PARSE_DELAY_MS: ${INGEST_FAULT_PARSE_DELAY_MS:-0}
+    INGEST_FAULT_EMBED_DELAY_MS: ${INGEST_FAULT_EMBED_DELAY_MS:-0}
     INGEST_STAGE_VERSION_OVERRIDES: ${INGEST_STAGE_VERSION_OVERRIDES:-}   # empty = no overrides
   depends_on:
     postgres:  { condition: service_healthy }

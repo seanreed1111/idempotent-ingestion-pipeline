@@ -112,6 +112,12 @@ class Pipeline:
             wait=False, install_signal_handlers=False, listen_notify=False, concurrency=1
         )
 
+    async def reconcile(self):
+        """One reconciler run (the body of the every-minute periodic task)."""
+        from ingest.reconciler import reconcile
+
+        return await reconcile(self.rt, self.app.job_manager)
+
     # --- changing what "today's lineage" is, as a deploy would --------------------
 
     def bump_stage_version(self, stage: str, version: int = 2) -> None:
