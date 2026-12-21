@@ -1,10 +1,161 @@
-# gitleaks 8.25+ syntax: [[allowlists]] replaced [allowlist].
-# Every fake secret in this repo (.env.example, fixtures, tests) contains FAKEFAKEFAKE.
-title = "idempotent-ingestion-pipeline gitleaks config"
+# Base gitleaks config for all of the user's repos (source of truth: the gitleaks
+# skill's config/gitleaks.toml). The setup script installs it as
+# ~/.config/gitleaks/gitleaks.toml on each side (Windows and WSL); the hooks use it
+# unless a repo has its own .gitleaks.toml, which must be a copy of this file plus
+# the repo's additions. The python-dev-toolkit plugin ships the same file as
+# skills/ci-checks/templates/gitleaks.toml (for CI and its commit hook) and tests
+# every rule in tests/test_gitleaks_config.py. Written for gitleaks 8.30.1; rule
+# format: https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md#configuration
+
+title = "user base config: gitleaks defaults + Mistral + AI-provider and password rules + FAKEFAKEFAKE test keys + Claude Code beta names"
 
 [extend]
+# Keep all of gitleaks' built-in rules (keys and tokens for AWS, GitHub, Slack,
+# Google, OpenAI, Anthropic and a few hundred more services, private keys, and
+# generic "api_key = ..." assignments).
 useDefault = true
 
+# --- BEGIN FAKE-KEY ALLOWLIST ---
+# Fake secrets in tests, fixtures and docs contain FAKEFAKEFAKE, e.g. "sk-ant-api03-FAKEFAKEFAKE...",
+# "ghp_FAKEFAKEFAKE...", "AKIAFAKEFAKEFAKE2345" or "FAKEFAKEFAKE-db-password".
+# A finding is skipped only when the secret value itself contains FAKEFAKEFAKE (regexTarget "secret"):
+# not a whole line, file or path. A real secret on the same line as a fake one is still caught.
+# Keep this allowlist as it is; don't add paths, files or broader patterns to get a commit through.
 [[allowlists]]
-description = "Fake test and development secrets"
+description = "Fake test secrets: the secret value contains FAKEFAKEFAKE"
+regexTarget = "secret"
 regexes = ['''FAKEFAKEFAKE''']
+# --- END FAKE-KEY ALLOWLIST ---
+
+# Claude Code session logs (committed as transcripts) list anthropic-beta feature
+# names such as "interleaved-thinking-2025-05-14", which the built-in
+# generic-api-key rule mistakes for a key. Allowed by the secret's shape only
+# (lowercase words and a date), and only for generic-api-key, so the password and
+# provider rules below still catch such a value.
+# Allowlist false positives by value (regexTarget = "secret"), never by path: in
+# gitleaks 8.30.1 a path allowlist let every secret under the path through, even
+# with condition = "AND" and a value regex (tested 2026-12-20).
+[[allowlists]]
+description = "Claude Code anthropic-beta feature names (lowercase-words-YYYY-MM-DD)"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^[a-z]+(?:-[a-z]+)*-20\d{2}-\d{2}-\d{2}$''']
+
+# Extra rules for what gitleaks' default rules let through. Each one is tested in the python-dev-toolkit
+# plugin repo (tests/test_gitleaks_config.py): a realistic value is caught, and the same value with
+# FAKEFAKEFAKE in it passes. A repo adds its own token formats as more [[rules]] at the end of its copy.
+
+# Mistral AI keys have no default rule. Current keys start with mstrl; mstral and mistral prefixes are
+# caught too. The first branch keeps the mstrl tail loose (20+ of letters, digits, _ or -) because the
+# exact length isn't pinned down; the second takes any of the three prefixes, in any case, followed by
+# 20 or more letters and digits.
+[[rules]]
+id = "mistral-api-key"
+description = "Mistral AI API key with a mstrl, mstral or mistral prefix and 20+ characters after it"
+regex = '''\b(mstrl[A-Za-z0-9_\-]{20,}|(?i:(?:mstrl|mstral|mistral)[-_]?[a-z0-9]{20,}(?:[-_][a-z0-9]{8,})*))(?:[\x60'"\s;,)]|\\[nr]|$)'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["mstrl", "mstral", "mistral"]
+
+# Older Mistral API keys have no prefix: 32 letters and digits. Two rules catch them next to a Mistral
+# word, with different separators: this one MISTRAL_API_KEY=..., Mistral(api_key="..."), "mistral": "...";
+# the next one MSTRL_KEY = ..., os.environ["MSTRL_KEY"] = ... and YAML keys. Both may report one key.
+[[rules]]
+id = "mistral-api-key-unprefixed"
+description = "Mistral AI API key (older 32-character form, next to the word mistral)"
+regex = '''(?i)mistral[\w.\-(]{0,30}?[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{32})(?:[\x60'"\s;,)]|\\[nr]|$)'''
+secretGroup = 1
+entropy = 3
+keywords = ["mistral"]
+
+[[rules]]
+id = "mistral-api-key-assignment"
+description = "Unprefixed 32-character Mistral AI API key assigned near the word mistral or mstrl"
+regex = '''(?i)(?:mistral|mstrl)[\w.-]{0,40}?['"\]]{0,3}[ \t]{0,5}(?:=|:|:=|=>|,)[ \t]{0,5}[\x60'"]?([a-z0-9]{32})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.5
+keywords = ["mstrl", "mistral"]
+
+# The broad "sk-" pattern git-secrets used. gitleaks' OpenAI and Anthropic rules need their exact
+# shapes, so other sk- keys (DeepSeek, OpenRouter sk-or-v1-, Langfuse sk-lf-, older or proxied OpenAI
+# keys) pass without it.
+[[rules]]
+id = "sk-prefixed-api-key"
+description = "API key starting with sk- (DeepSeek, OpenRouter, Langfuse and other OpenAI-style keys)"
+regex = '''\b(sk-[A-Za-z0-9_-]{20,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["sk-"]
+
+[[rules]]
+id = "groq-api-key"
+description = "Groq API key"
+regex = '''\b(gsk_[A-Za-z0-9]{40,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["gsk_"]
+
+[[rules]]
+id = "xai-api-key"
+description = "xAI (Grok) API key"
+regex = '''\b(xai-[A-Za-z0-9]{40,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["xai-"]
+
+[[rules]]
+id = "replicate-api-token"
+description = "Replicate API token"
+regex = '''\b(r8_[A-Za-z0-9]{30,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["r8_"]
+
+[[rules]]
+id = "langsmith-api-key"
+description = "LangSmith personal access token or service key"
+regex = '''\b(lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10})(?:[\x60'"\s;,]|\\[nr]|$)'''
+keywords = ["lsv2_"]
+
+[[rules]]
+id = "tavily-api-key"
+description = "Tavily API key"
+regex = '''\b(tvly-(?:dev-|prod-)?[A-Za-z0-9]{24,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["tvly-"]
+
+[[rules]]
+id = "pinecone-api-key"
+description = "Pinecone API key"
+regex = '''\b(pcsk_[A-Za-z0-9_]{40,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["pcsk_"]
+
+[[rules]]
+id = "fireworks-api-key"
+description = "Fireworks AI API key"
+regex = '''\b(fw_[A-Za-z0-9]{20,})(?:[\x60'"\s;,]|\\[nr]|$)'''
+entropy = 3.0
+keywords = ["fw_"]
+
+# Passwords inside connection URLs (postgres://user:password@host). No default rule covers them.
+[[rules]]
+id = "connection-url-password"
+description = "Password in a database or broker connection URL"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|oracle|clickhouse)(?:\+[a-z0-9]+)?://[^:/\s@'"]{1,100}:([^@/\s'"]{6,200})@'''
+keywords = ["://"]
+[[rules.allowlists]]
+regexTarget = "secret"
+regexes = ['''^(?i:password|passwd|pass(?:word)?\d*|changeme|example|placeholder|secret|redacted|\*+|x+)$''', '''^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$''', '''^\{\{.*\}\}$''', '''^<[^>]+>$''', '''^\{[^{}]*\}$''']
+
+[[rules]]
+id = "azure-storage-account-key"
+description = "Azure Storage account key in a connection string"
+regex = '''(?i)AccountKey=([A-Za-z0-9+/]{86}==)'''
+keywords = ["accountkey="]
+
+# Low-entropy passwords. gitleaks' generic rule skips values under its entropy bar (3.5) and values
+# that contain common words, so "Summer2024!" or "letmein-admin" assigned to a password pass it.
+[[rules]]
+id = "password-assignment"
+description = "Password assigned as a quoted literal, whatever its entropy"
+regex = '''(?i)\b[\w.-]{0,30}?(?:password|passwd|passphrase|pwd)[\w.-]{0,20}?['"\]]{0,3}[ \t]{0,5}(?:=|:|:=|=>)[ \t]{0,5}['"]([^'"\s]{8,128})['"]'''
+keywords = ["password", "passwd", "passphrase", "pwd"]
+[[rules.allowlists]]
+regexTarget = "secret"
+regexes = ['''^(?i:(?:my|your|the|new|old|db|user|admin|test)?[-_]?(?:password|passwd|passphrase)s?|changeme|placeholder|redacted|example|\*+|x+|\.+)$''', '''^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$''', '''^\{\{.*\}\}$''', '''^<[^>]+>$''', '''^\{[^{}]*\}$''', '''^%\(?[A-Za-z_]+\)?s?$''']
